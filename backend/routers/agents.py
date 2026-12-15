@@ -93,8 +93,8 @@ async def get_trending_news():
         all_articles = []
 
         for query in search_queries:
-            # Fetch news from last 24 hours (1440 minutes)
-            articles = trending.fetch_targeted_news(query, window_mins=1440)
+            # Fetch news from last 24 hours via Google News RSS
+            articles = trending.fetch_news(query, limit=10)
             all_articles.extend(articles)
 
         # Remove duplicates based on title
