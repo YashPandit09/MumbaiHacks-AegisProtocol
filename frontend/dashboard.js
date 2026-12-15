@@ -1,5 +1,5 @@
-const API_BASE = typeof window !== "undefined" && window.BACKEND_BASE ? window.BACKEND_BASE : "";
-const API_URL = `${API_BASE}/api/dashboard/claims`;
+const API_BASE = window.BACKEND_BASE || "/api";
+const API_URL = `${API_BASE}/dashboard/claims`;
 
 function updateStatCards(items) {
   const trueCount = items.filter(i => String(i.verdict).toLowerCase() === "true").length;
@@ -180,7 +180,7 @@ function buildCard(item) {
       try {
         evidenceContent.innerHTML = `<p style="color: #64748b;">🤖 Generating AI explanation...</p>`;
 
-        const response = await fetch(`${API_BASE}/api/explain-claim`, {
+        const response = await fetch(`${API_BASE}/explain-claim`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({

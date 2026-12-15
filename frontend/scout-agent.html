@@ -144,7 +144,7 @@
 
     async function init() {
       try {
-        const data = await fetchWithRetry(`${API_BASE}/api/trending-news`, { cache: 'no-store' }, 3, 800);
+        const data = await fetchWithRetry(`${API_BASE}/trending-news`, { cache: 'no-store' }, 3, 800);
         let items = (data && Array.isArray(data.items) && data.items.length) ? data.items : [];
         let compactLimit = 3;
         renderList('trendingGrid', items, compactLimit);

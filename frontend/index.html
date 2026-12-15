@@ -166,12 +166,12 @@
   <script>
     // Fetch trending misinformations (false claims)
     async function fetchTrendingMisinformations() {
-      const API_BASE = 'http://127.0.0.1:8000';
+      const API_BASE = window.BACKEND_BASE || "/api";
       const container = document.getElementById('trendingClaims');
 
       try {
-        console.log('[Homepage] Fetching trending claims from:', `${API_BASE}/api/dashboard/claims`);
-        const res = await fetch(`${API_BASE}/api/dashboard/claims`);
+        console.log('[Homepage] Fetching trending claims from:', `${API_BASE}/dashboard/claims`);
+        const res = await fetch(`${API_BASE}/dashboard/claims`);
         console.log('[Homepage] Response status:', res.status, res.statusText);
 
         if (!res.ok) {
@@ -234,7 +234,7 @@
 
     // Fetch and update statistics
     async function updateStatistics() {
-      const API_BASE = 'http://127.0.0.1:8000';
+      const API_BASE = window.BACKEND_BASE || "/api";
 
       try {
         const res = await fetch(`${API_BASE}/dashboard/claims`);
