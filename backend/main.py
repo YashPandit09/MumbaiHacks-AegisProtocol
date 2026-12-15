@@ -11,7 +11,6 @@ The root main.py mounts this app at /api, so routes have no /api prefix.
 
 import os
 import logging
-import asyncio
 from datetime import datetime
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -81,43 +80,6 @@ async def request_logger(request: Request, call_next):
     )
     response.headers["X-Request-ID"] = rid
     return response
-
-
-# ---------------------------------------------------------------------------
-# Application startup / shutdown
-# ---------------------------------------------------------------------------
-@app.on_event("startup")
-async def startup_event():
-    """Log application startup and warm the dashboard cache."""
-    logger.info("=" * 80)
-    logger.info("[FastAPI] Misinformation Detection API - STARTING")
-    logger.info("[FastAPI] Phase 3: Database integration mode")
-    logger.info(f"[FastAPI] Supabase URL: {os.getenv('SUPABASE_URL', 'NOT SET')}")
-    logger.info("[FastAPI] Routers included: claims, dashboard, war_room, agents, health")
-    logger.info("=" * 80)
-
-    # Warm dashboard cache
-    try:
-        from backend.services.dashboard_loader import get_dashboard_claims_rotating
-        loop = asyncio.get_event_loop()
-        await loop.run_in_executor(
-            None,
-            lambda: get_dashboard_claims_rotating(
-                n=15,
-                ttl_seconds=int(os.getenv("DASHBOARD_TTL", "300")),
-            ),
-        )
-        logger.info("[Startup] Dashboard cache warmed")
-    except Exception as e:
-        logger.warning(f"[Startup] Failed to warm dashboard cache: {e}")
-
-
-@app.on_event("shutdown")
-async def shutdown_event():
-    """Log application shutdown."""
-    logger.info("=" * 80)
-    logger.info("[FastAPI] Misinformation Detection API - SHUTTING DOWN")
-    logger.info("=" * 80)
 
 
 if __name__ == "__main__":

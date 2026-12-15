@@ -3,12 +3,14 @@
 Endpoints (mounted under /api, no /api prefix here):
 - GET /dashboard/claims
 - GET /dashboard/debug
+- POST /explain-claim
 """
 
 import hashlib
 import logging
 import os
 import uuid
+from typing import Dict, Optional
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse
 
@@ -16,10 +18,22 @@ from backend.services.dashboard_loader import (
     load_random_dashboard_claims,
     get_dashboard_claims_rotating,
 )
+from backend.agents.research_agent import ResearchAgent
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["dashboard"])
+
+_research_agent = None
+
+
+def get_research_agent():
+    """Lazy-load the ResearchAgent."""
+    global _research_agent
+    if _research_agent is None:
+        logger.info("[FastAPI] Initializing ResearchAgent...")
+        _research_agent = ResearchAgent()
+    return _research_agent
 
 
 @router.get("/dashboard/claims")
@@ -97,3 +111,24 @@ async def dashboard_debug():
     except Exception as e:
         logger.error(f"[DEBUG] dashboard_debug error: {e}")
         raise HTTPException(status_code=500, detail="Dashboard debug failed")
+
+
+@router.post("/explain-claim")
+async def explain_claim(request: Dict):
+    """Generate AI explanation for a claim (used by dashboard 'Show Evidence')."""
+    claim_text = request.get("claim", "")
+    verdict = request.get("verdict", "False")
+    logger.info(f"[API] POST /explain-claim - Claim: {claim_text[:50]} (verdict={verdict})")
+    try:
+        agent = get_research_agent()
+        result = await agent.generate_dashboard_explanation(claim_text, verdict)
+        return {
+            "explanation": result.get("explanation", "Explanation unavailable."),
+            "evidence_url": result.get("evidence_url", ""),
+        }
+    except Exception as e:
+        logger.error(f"[API] Error generating explanation: {str(e)}")
+        return {
+            "explanation": "Unable to generate explanation right now.",
+            "evidence_url": "",
+        }

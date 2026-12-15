@@ -30,6 +30,7 @@ TEST_CASES = [
     ("GET", "/api/dashboard/claims", None),
     ("GET", "/api/docs", None),
     ("GET", "/api/openapi.json", None),
+    ("POST", "/api/explain-claim", {"claim": "Test claim", "verdict": "False"}),
     ("POST", "/api/claims/submit", {"claim_text": "The moon is made of green cheese"}),
     ("POST", "/api/trending/scan", {"asset_name": "Test"}),
     ("POST", "/api/defense/generate", {"rumor_text": "Test rumor"}),

@@ -48,6 +48,7 @@ under `/api`, so route paths below include the `/api` prefix as seen by clients.
 
 - `GET /api/dashboard/claims` → Get Dashboard Claims
 - `GET /api/dashboard/debug` → Dashboard Debug
+- `POST /api/explain-claim` → Explain Claim
 
 ### Frontend
 
@@ -56,6 +57,8 @@ under `/api`, so route paths below include the `/api` prefix as seen by clients.
 - `GET /agents` → Agents Page
 - `GET /brandshield-agent` → Brandshield Agent Page
 - `GET /dashboard` → Dashboard Page
+- `GET /dashboard.css` → Serve Dashboard Css
+- `GET /dashboard.js` → Serve Dashboard Js
 - `GET /personal-watch-agent` → Personal Watch Agent Page
 - `GET /scout-agent` → Scout Agent Page
 - `GET /status` → Status Page

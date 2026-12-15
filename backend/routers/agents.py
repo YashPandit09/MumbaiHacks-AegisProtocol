@@ -10,7 +10,8 @@ Endpoints (mounted under /api, no /api prefix here):
 
 import logging
 import os
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from typing import Dict, Optional
 import requests
 from fastapi import APIRouter, HTTPException
@@ -96,6 +97,25 @@ async def get_trending_news():
             # Fetch news from last 24 hours via Google News RSS
             articles = trending.fetch_news(query, limit=10)
             all_articles.extend(articles)
+
+        # Filter to last 24h using the published field (parse safely; keep if unparseable)
+        cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
+        filtered_articles = []
+        for article in all_articles:
+            published = article.get("published")
+            if not published:
+                filtered_articles.append(article)
+                continue
+            try:
+                pub_dt = parsedate_to_datetime(published)
+                if pub_dt.tzinfo is None:
+                    pub_dt = pub_dt.replace(tzinfo=timezone.utc)
+                if pub_dt >= cutoff:
+                    filtered_articles.append(article)
+            except Exception:
+                # Keep item if date is unparseable
+                filtered_articles.append(article)
+        all_articles = filtered_articles
 
         # Remove duplicates based on title
         unique_articles = {article['title']: article for article in all_articles}.values()
@@ -216,40 +236,28 @@ async def analyze_stock_live(request: ScoutAnalyzeRequest):
 
         logger.info(f"[DEBUG] Ticker: {request.ticker} -> Company: {company_name}")
 
-        # Fetch news - use deep_scan mode for general news
+        # Fetch news - use scan mode for general news
         logger.info(f"Fetching general news for {company_name}")
 
-        company_task = {
-            'mode': 'deep_scan',
-            'ticker': request.ticker,
-            'company_name': company_name,
-            'search_terms': [company_name],
-            'time_window_hours': 72,
-        }
-        logger.info(f"[DEBUG] Calling Trending Agent with task: {company_task}")
-        company_news_result = trending.process_task(company_task)
+        company_news_result = trending.scan(company_name, {})
         logger.info(f"[DEBUG] Trending Agent returned: {company_news_result}")
 
         ceo_news = []
         analysis_news = []
 
         company_articles = []
-        if company_news_result.get('articles'):
-            logger.info(
-                f"[DEBUG] Found {len(company_news_result['articles'])} articles"
-            )
-            for article in company_news_result['articles'][:5]:
+        source_news = company_news_result.get("sources", {}).get("news", [])
+        if source_news:
+            logger.info(f"[DEBUG] Found {len(source_news)} articles")
+            for article in source_news[:5]:
                 logger.info(f"[DEBUG] Article: {article.get('title', 'No title')}")
                 company_articles.append({
                     'title': article.get('title', 'No title'),
                     'source': article.get('source', 'Unknown'),
-                    'time': article.get('pub_date', 'Recent'),
+                    'time': article.get('published', 'Recent'),
                 })
         else:
-            logger.warning(
-                f"[DEBUG] No articles found in result. Keys: "
-                f"{company_news_result.keys()}"
-            )
+            logger.warning("[DEBUG] No articles found in scan result")
 
         logger.info(f"[DEBUG] Extracted {len(company_articles)} articles for response")
 
