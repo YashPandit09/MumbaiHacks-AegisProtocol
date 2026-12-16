@@ -51,6 +51,15 @@ Then edit `.env` and replace each `your-...-here-replace-me` placeholder with a 
 git clone https://github.com/Shaunakrane914/Hacks.git
 cd Hacks
 pip install -r requirements.txt
+# Optional (tests / audit / lockfile regeneration):
+pip install -r requirements-dev.txt
+```
+
+To regenerate pinned lock files (`requirements.txt` and `requirements-dev.txt`) on Python 3.12 with `pip-tools`:
+
+```bash
+pip-compile --generate-hashes --output-file=requirements.txt requirements.in
+pip-compile --allow-unsafe --generate-hashes --output-file=requirements-dev.txt requirements-dev.in
 ```
 
 ### 4. Initialize Database Tables (Supabase)
