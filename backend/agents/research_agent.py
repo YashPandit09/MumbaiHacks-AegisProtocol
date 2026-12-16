@@ -1,7 +1,8 @@
 """
 Research Agent
 
-This agent is responsible for researching claims using Google Gemini API.
+This agent is responsible for researching claims using an LLM (OpenAI-compatible API, e.g. Groq).
+Gathers evidence supporting and refuting claims.
 Phase 2: Returns dictionary responses only (no database integration yet).
 """
 
@@ -17,77 +18,79 @@ settings = get_settings()
 
 class ResearchAgent:
     """
-    Agent responsible for researching claims using Google Gemini AI.
+    Agent responsible for researching claims using an LLM.
     Gathers evidence supporting and refuting claims.
     """
 
     def __init__(self):
         """
-        Initialize the Research Agent with Google Gemini configuration.
+        Initialize the Research Agent with LLM configuration.
 
-        Construction is cheap and side-effect free. No ValueError is raised
-        if no Gemini key is configured — callers must check `can_process()`
+        Construction is cheap and side-effect free. No error is raised
+        if no LLM key is configured — callers must check `can_process()`
         or handle the fallback at call time.
         """
         print("[ResearchAgent] Initializing Research Agent")
-        # Use settings for key priority: GEMINI_API_KEY_2 → GEMINI_API_KEY_1 → GEMINI_API_KEY
-        keys = settings.gemini_keys
-        self.api_key: Optional[str] = keys[0] if keys else None
-        self.model_name = settings.GEMINI_MODEL
-
-        if self.api_key:
+        if settings.has_llm:
+            masked = settings.LLM_API_KEY.get_secret_value()
             print("[ResearchAgent] Using API key: ***REDACTED***")
-            print(f"[ResearchAgent] Using model: {self.model_name}")
+            print(f"[ResearchAgent] Using model: {settings.LLM_MODEL}")
         else:
-            print("[ResearchAgent] No Gemini API key configured — will return fallback data.")
+            print(
+                "[ResearchAgent] No LLM API key configured — will return fallback data."
+            )
 
     def can_process(self) -> bool:
-        """Return True if a Gemini API key is available for live calls."""
-        return self.api_key is not None
+        """Return True if an LLM API key is available for live calls."""
+        return settings.has_llm
 
-    def _call_gemini(self, prompt: str) -> str:
+    def _call_llm(self, prompt: str) -> str:
         """
-        Call Gemini text model via HTTP and return the first text candidate.
+        Call the LLM via HTTP and return the assistant message.
         """
-        if not self.api_key:
-            raise RuntimeError("Gemini API key not configured")
-        print("[ResearchAgent] Calling Gemini via HTTP API...")
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model_name}:generateContent"
-        headers = {"Content-Type": "application/json"}
-        payload = {
-            "contents": [
-                {
-                    "parts": [
-                        {"text": prompt}
-                    ]
-                }
-            ]
+        if not settings.has_llm:
+            raise RuntimeError("LLM API key not configured")
+        print("[ResearchAgent] Calling LLM via HTTP API...")
+        url = f"{settings.LLM_BASE_URL.rstrip('/')}/chat/completions"
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {settings.LLM_API_KEY.get_secret_value()}",
         }
-        params = {"key": self.api_key}
-        resp = requests.post(url, headers=headers, params=params, json=payload, timeout=30)
+        payload = {
+            "model": settings.LLM_MODEL,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": prompt,
+                }
+            ],
+            "temperature": 0.3,
+            "max_tokens": 1000,
+        }
+        resp = requests.post(url, headers=headers, json=payload, timeout=30)
         resp.raise_for_status()
         data = resp.json()
-        # Extract first text response safely
+        # Extract assistant message safely
         try:
-            return data["candidates"][0]["content"]["parts"][0]["text"]
+            return data["choices"][0]["message"]["content"]
         except Exception:
             # Fallback: return raw JSON string
             return json.dumps(data)
 
     def gather_evidence(self, claim_text: str) -> str:
         """
-        Query Google Gemini to gather evidence about a claim.
-        
+        Query the LLM to gather evidence about a claim.
+
         Args:
             claim_text (str): The claim to research
-        
+
         Returns:
-            str: Raw text response from the Gemini model
+            str: Raw text response from the LLM model
         """
         print(f"[ResearchAgent] Gathering evidence for claim: {claim_text[:50]}...")
-        
+
         if not self.can_process():
-            print("[ResearchAgent] No Gemini key — returning fallback evidence JSON")
+            print("[ResearchAgent] No LLM key — returning fallback evidence JSON")
             fallback = {
                 "supporting_evidence": [],
                 "refuting_evidence": [],
@@ -115,80 +118,80 @@ The overall_evidence_confidence should be a number between 0.0 and 1.0, where:
 - 0.0 = Strong evidence the claim is FALSE
 
 Provide at least 2-3 evidence points for each category if available."""
-        
-        try:
-            print("[ResearchAgent] Sending request to Gemini API...")
 
-            # Call Gemini API over HTTP
-            raw_text = self._call_gemini(prompt)
-            
+        try:
+            print("[ResearchAgent] Sending request to LLM API...")
+
+            # Call LLM API over HTTP
+            raw_text = self._call_llm(prompt)
+
             print(f"[ResearchAgent] Received response ({len(raw_text)} characters)")
             print(f"[ResearchAgent] Raw response preview: {raw_text[:100]}...")
-            
+
             return raw_text
-            
+
         except Exception as e:
-            print(f"[ResearchAgent] ERROR calling Gemini API: {str(e)}")
+            print(f"[ResearchAgent] ERROR calling LLM API: {str(e)}")
             raise
-    
+
     def extract_json(self, raw_text: str) -> Dict:
         """
         Parse model output into strict JSON format.
-        
+
         This method:
         1. Removes markdown code blocks (```)
         2. Trims whitespace
         3. Parses JSON
         4. Returns safe fallback if parsing fails
-        
+
         Args:
-            raw_text (str): Raw text response from Gemini
-        
+            raw_text (str): Raw text response from the LLM
+
         Returns:
-            Dict: Parsed JSON with keys: supporting_evidence, refuting_evidence, 
+            Dict: Parsed JSON with keys: supporting_evidence, refuting_evidence,
                   overall_evidence_confidence
         """
         print("[ResearchAgent] Extracting JSON from raw text...")
-        
+
         # Default fallback response
         fallback_response = {
             "supporting_evidence": [],
             "refuting_evidence": [],
-            "overall_evidence_confidence": 0.5
+            "overall_evidence_confidence": 0.5,
         }
-        
+
         try:
             # Step 1: Remove markdown code blocks
             cleaned_text = raw_text.strip()
-            
+
             # Remove ```json and ``` markers
             cleaned_text = re.sub(r'^```json\s*', '', cleaned_text, flags=re.IGNORECASE)
             cleaned_text = re.sub(r'^```\s*', '', cleaned_text)
             cleaned_text = re.sub(r'\s*```$', '', cleaned_text)
-            
+
             # Step 2: Trim whitespace
             cleaned_text = cleaned_text.strip()
-            
+
             print(f"[ResearchAgent] Cleaned text preview: {cleaned_text[:100]}...")
-            
+
             # Step 3: Parse JSON
             parsed_json = json.loads(cleaned_text)
-            
+
             # Step 4: Validate required keys
             required_keys = ["supporting_evidence", "refuting_evidence", "overall_evidence_confidence"]
-            
+
             for key in required_keys:
                 if key not in parsed_json:
                     print(f"[ResearchAgent] WARNING: Missing required key '{key}', using fallback")
                     return fallback_response
-            
+
             # Ensure lists are actually lists
             if not isinstance(parsed_json["supporting_evidence"], list):
                 parsed_json["supporting_evidence"] = []
-            
+
             if not isinstance(parsed_json["refuting_evidence"], list):
                 parsed_json["refuting_evidence"] = []
-            
+
             # Ensure confidence is a float between 0 and 1
             try:
                 confidence = float(parsed_json["overall_evidence_confidence"])
@@ -196,58 +199,58 @@ Provide at least 2-3 evidence points for each category if available."""
             except (ValueError, TypeError):
                 print("[ResearchAgent] WARNING: Invalid confidence value, using 0.5")
                 parsed_json["overall_evidence_confidence"] = 0.5
-            
+
             print("[ResearchAgent] Successfully extracted and validated JSON")
             print(f"[ResearchAgent] Supporting evidence: {len(parsed_json['supporting_evidence'])} points")
             print(f"[ResearchAgent] Refuting evidence: {len(parsed_json['refuting_evidence'])} points")
             print(f"[ResearchAgent] Confidence: {parsed_json['overall_evidence_confidence']}")
-            
+
             return parsed_json
-            
+
         except json.JSONDecodeError as e:
             print(f"[ResearchAgent] ERROR: JSON parsing failed: {str(e)}")
             print(f"[ResearchAgent] Problematic text: {cleaned_text[:200]}...")
             print("[ResearchAgent] Returning fallback response")
             return fallback_response
-            
+
         except Exception as e:
             print(f"[ResearchAgent] ERROR: Unexpected error during JSON extraction: {str(e)}")
             print("[ResearchAgent] Returning fallback response")
             return fallback_response
-    
+
     def process(self, claim_text: str) -> Dict:
         """
         Process a claim by gathering evidence and converting to JSON.
-        
+
         This is the main method that orchestrates:
-        1. Gathering evidence from Gemini
+        1. Gathering evidence from the LLM
         2. Extracting and parsing JSON
         3. Returning structured response
-        
+
         Args:
             claim_text (str): The claim to research
-        
+
         Returns:
-            Dict: Structured response with supporting_evidence, refuting_evidence, 
+            Dict: Structured response with supporting_evidence, refuting_evidence,
                   and overall_evidence_confidence
         """
         print(f"[ResearchAgent] Processing claim: {claim_text[:50]}...")
-        
+
         try:
-            # Step 1: Gather evidence from Gemini
+            # Step 1: Gather evidence from the LLM
             raw_text = self.gather_evidence(claim_text)
-            
+
             # Step 2: Extract JSON from raw text
             result = self.extract_json(raw_text)
-            
+
             print("[ResearchAgent] Claim processing complete")
-            
+
             return result
-            
+
         except Exception as e:
             print(f"[ResearchAgent] ERROR during processing: {str(e)}")
             print("[ResearchAgent] Returning fallback response")
-            
+
             # Return safe fallback
             fallback = {
                 "supporting_evidence": [],
@@ -268,7 +271,7 @@ Provide at least 2-3 evidence points for each category if available."""
             fallback["demo"] = True
         try:
             if not self.can_process():
-                print("[ResearchAgent] No Gemini key — returning fallback explanation")
+                print("[ResearchAgent] No LLM key — returning fallback explanation")
                 return fallback
             prompt = f"""You are assisting a dashboard that displays claims and their labels.
 
@@ -291,7 +294,7 @@ REQUIREMENTS:
   "evidence_url": "https://<one credible source>"
 }}
 """
-            raw_text = self._call_gemini(prompt)
+            raw_text = self._call_llm(prompt)
             cleaned = raw_text.strip()
             cleaned = re.sub(r'^```json\s*', '', cleaned, flags=re.IGNORECASE)
             cleaned = re.sub(r'^```\s*', '', cleaned)
@@ -307,7 +310,7 @@ REQUIREMENTS:
             print("[ResearchAgent] Dashboard explanation generated")
             return {
                 "explanation": result.get("explanation", fallback["explanation"]),
-                "evidence_url": result.get("evidence_url", fallback["evidence_url"]) 
+                "evidence_url": result.get("evidence_url", fallback["evidence_url"]),
             }
         except json.JSONDecodeError as e:
             print(f"[ResearchAgent] ERROR: JSON parsing failed: {str(e)}")

@@ -14,17 +14,17 @@ from backend.log_redaction import SecretRedactionFilter, _secret_values, install
 
 def test_secret_values_excludes_placeholders():
     s = Settings(
-        GEMINI_API_KEY="your-gemini-api-key-here-replace-me",
+        LLM_API_KEY="your-llm-api-key-here-replace-me",
         ADMIN_API_KEY="real-admin-key-value",
     )
     vals = _secret_values(s)
     assert "real-admin-key-value" in vals
-    assert "your-gemini-api-key-here-replace-me" not in vals
+    assert "your-llm-api-key-here-replace-me" not in vals
 
 
 def test_redaction_filter_redacts_configured_secrets():
     s = Settings(
-        GEMINI_API_KEY="sk-very-secret-gemini-key-12345",
+        LLM_API_KEY="sk-very-secret-llm-key-12345",
     )
     filter = SecretRedactionFilter(settings=s)
 
@@ -33,12 +33,48 @@ def test_redaction_filter_redacts_configured_secrets():
         level=logging.INFO,
         pathname="",
         lineno=0,
-        msg="Using key sk-very-secret-gemini-key-12345 for request",
+        msg="Using key sk-very-secret-llm-key-12345 for request",
         args=None,
         exc_info=None,
     )
     filter.filter(record)
-    assert "sk-very-secret-gemini-key-12345" not in record.getMessage()
+    assert "sk-very-secret-llm-key-12345" not in record.getMessage()
+    assert "**REDACTED**" in record.getMessage()
+
+
+def test_redaction_filter_redacts_groq_key():
+    """Groq keys (gsk_...) should be redacted by pattern."""
+    filter = SecretRedactionFilter()
+
+    record = logging.LogRecord(
+        name="test",
+        level=logging.INFO,
+        pathname="",
+        lineno=0,
+        msg="Calling Groq with key gsk_1234567890abcdef1234567890abcdef12345678",
+        args=None,
+        exc_info=None,
+    )
+    filter.filter(record)
+    assert "gsk_1234567890abcdef1234567890abcdef12345678" not in record.getMessage()
+    assert "**REDACTED**" in record.getMessage()
+
+
+def test_redaction_filter_redacts_tavily_key():
+    """Tavily keys (tvly-...) should be redacted by pattern."""
+    filter = SecretRedactionFilter()
+
+    record = logging.LogRecord(
+        name="test",
+        level=logging.INFO,
+        pathname="",
+        lineno=0,
+        msg="Calling Tavily with key tvly-abcdef1234567890abcdef12",
+        args=None,
+        exc_info=None,
+    )
+    filter.filter(record)
+    assert "tvly-abcdef1234567890abcdef12" not in record.getMessage()
     assert "**REDACTED**" in record.getMessage()
 
 

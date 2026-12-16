@@ -11,7 +11,7 @@ import logging
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Tuple
 
-import google.generativeai as genai
+import requests
 
 from backend.agents.scout_agent import ScoutAgent
 from backend.agents.trending_agent import TrendingAgent
@@ -38,32 +38,30 @@ class CoordinatorAgent:
     def __init__(self):
         """Initialize the Crisis Governor with all subsystems."""
         logger.info("🏛️ Initializing Strategic Crisis Governor...")
-        
+
         # Initialize AI agents
         self.scout = ScoutAgent()
         self.trending = TrendingAgent()
-        
-        # High-reasoning model for crisis response (fast, economical)
-        self.response_model = genai.GenerativeModel(settings.GEMINI_MODEL)
-        self._gemini_api_key = settings.gemini_keys[0] if settings.gemini_keys else None
 
-        if self._gemini_api_key:
-            genai.configure(api_key=self._gemini_api_key)
-            logger.info(f"   Response AI: {settings.GEMINI_MODEL} (configured)")
+        # High-reasoning model for crisis response (fast, economical)
+        self._llm_api_key = settings.LLM_API_KEY.get_secret_value() if settings.has_llm else None
+
+        if self._llm_api_key:
+            logger.info(f"   Response AI: {settings.LLM_MODEL} (configured via {settings.LLM_BASE_URL})")
         else:
-            logger.warning("   Response AI: GEMINI_API_KEY not configured — crisis responses will be degraded")
+            logger.warning("   Response AI: LLM_API_KEY not configured — crisis responses will be degraded")
         self.surveillance_active = False
         self.monitored_tickers = []
-        
+
         # Event tracking
         self.active_threats = []
         self.verified_attacks = []
         self.response_history = []
-        
+
         logger.info("✅ Strategic Crisis Governor online")
         logger.info(f"   Scout: Ready")
         logger.info(f"   Trending: Ready")
-        logger.info(f"   Response AI: gemini-2.0-flash-lite")
+        logger.info(f"   Response AI: {settings.LLM_MODEL}")
 
     def monitor_effectiveness(self):
         logger.info("[Coordinator] Running Impact Analysis...")
@@ -251,7 +249,7 @@ class CoordinatorAgent:
         logger.info(f"   Stock Impact: -{drop_percent}%")
         logger.info(f"   Panic Level: {panic_score}/100")
         
-        # Construct prompt for Gemini
+        # Construct prompt for LLM
         prompt = f"""You are a Crisis Communication Officer for {company_name}.
 
 SITUATION:
@@ -269,12 +267,12 @@ Draft THREE crisis responses. Be professional, firm, and fact-based.
    - Max 280 characters
    - Firm legal warning tone
    - Demand immediate retraction
-   
+
 2. OFFICIAL DENIAL (Investor Relations statement)
    - 2-3 sentences
    - Calm, factual tone
    - Reassure investors with truth
-   
+
 3. CEO ALERT (Internal SMS to leadership)
    - Max 160 characters
    - Urgent but concise
@@ -288,8 +286,8 @@ Return ONLY valid JSON in this exact format:
 }}"""
 
         try:
-            if not self._gemini_api_key:
-                logger.warning("⚠️ No Gemini API key — returning demo crisis response")
+            if not settings.has_llm:
+                logger.warning("⚠️ No LLM API key — returning demo crisis response")
                 demo_response = {
                     'status': 'demo',
                     'cease_desist': f"[DEMO] Cease & desist for {company_name} regarding: {headline}",
@@ -301,18 +299,36 @@ Return ONLY valid JSON in this exact format:
                     demo_response["demo"] = True
                 return demo_response
 
-            logger.info("🧠 Consulting Gemini AI for crisis response...")
-            response = self.response_model.generate_content(prompt)
-            result_text = response.text.strip()
-            
+            logger.info("🧠 Consulting LLM AI for crisis response...")
+            url = f"{settings.LLM_BASE_URL.rstrip('/')}/chat/completions"
+            headers = {
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {settings.LLM_API_KEY.get_secret_value()}",
+            }
+            payload = {
+                "model": settings.LLM_MODEL,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": prompt,
+                    }
+                ],
+                "temperature": 0.3,
+                "max_tokens": 1000,
+            }
+            resp = requests.post(url, headers=headers, json=payload, timeout=30)
+            resp.raise_for_status()
+            data = resp.json()
+            result_text = data["choices"][0]["message"]["content"].strip()
+
             # Clean markdown formatting
             if result_text.startswith('```json'):
                 result_text = result_text.split('```json')[1].split('```')[0].strip()
             elif result_text.startswith('```'):
                 result_text = result_text.split('```')[1].split('```')[0].strip()
-            
+
             responses = json.loads(result_text)
-            
+
             logger.info("✅ Response generation complete")
             logger.info("="*80)
             logger.info("📢 CEASE & DESIST:")
@@ -324,7 +340,7 @@ Return ONLY valid JSON in this exact format:
             logger.info("📱 CEO ALERT:")
             logger.info(f"   {responses['ceo_alert']}")
             logger.info("="*80)
-            
+
             return {
                 'status': 'success',
                 'cease_desist': responses['cease_desist'],
@@ -332,7 +348,7 @@ Return ONLY valid JSON in this exact format:
                 'ceo_alert': responses['ceo_alert'],
                 'generated_at': datetime.now().isoformat()
             }
-            
+
         except Exception as e:
             logger.error(f"❌ Response generation failed: {str(e)}")
             return {

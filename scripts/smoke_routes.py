@@ -3,9 +3,9 @@
 Uses FastAPI TestClient (no network, no server process needed).
 
 Runs the same route table under three environment configurations:
-  (1) No keys, DEMO_MODE=false       → Gemini/YF routes return 503, readyz 503
+  (1) No keys, DEMO_MODE=false       → LLM routes return 503, readyz 503
   (2) No keys, DEMO_MODE=true        → all routes return 200 (demo data), readyz 200
-  (3) Dummy Gemini key set           → has_gemini=True, routes return 200,
+  (3) Dummy LLM key set              → has_llm=True, routes return 200,
                                        background claim processing fails cleanly
 
 Asserts:
@@ -54,17 +54,12 @@ TEST_CASES = [
     ("GET", "/api/feed/live", None),
 ]
 
-# Routes that require Gemini → 503 when no key + not DEMO_MODE
-GEMINI_REQUIRED_ROUTES = [
+# Routes that require LLM → 503 when no key + not DEMO_MODE
+LLM_REQUIRED_ROUTES = [
     ("POST", "/api/claims/submit"),
     ("POST", "/api/trending/scan"),
     ("POST", "/api/defense/generate"),
     ("POST", "/api/personal/scan"),
-]
-
-# Routes that require Yahoo Finance → 503 when no key + not DEMO_MODE
-YF_REQUIRED_ROUTES = [
-    ("POST", "/api/scout/analyze"),
 ]
 
 
@@ -153,11 +148,11 @@ def check_5xx(results: list[tuple], label: str) -> list[str]:
 
 
 def check_expected_503s(results: list[tuple], label: str, expect_503: bool) -> list[str]:
-    """When expect_503 is True, Gemini-required routes should return 503.
+    """When expect_503 is True, LLM-required routes should return 503.
     When False, they should NOT return 503."""
     errors = []
     for method, path, status, body in results:
-        if (method, path) in GEMINI_REQUIRED_ROUTES:
+        if (method, path) in LLM_REQUIRED_ROUTES:
             if expect_503 and status != 503:
                 errors.append(
                     f"[{label}] {method} {path} returned {status}, expected 503"
@@ -201,9 +196,9 @@ def run_config(config_name: str, env_overrides: dict) -> dict:
     """Run the smoke test as a subprocess with the given env overrides."""
     env = os.environ.copy()
     for k in [
-        "GEMINI_API_KEY",
-        "GEMINI_API_KEY_1",
-        "GEMINI_API_KEY_2",
+        "LLM_API_KEY",
+        "LLM_BASE_URL",
+        "LLM_MODEL",
         "DEMO_MODE",
     ]:
         env.pop(k, None)
@@ -282,7 +277,7 @@ if __name__ == "__main__":
     configs = [
         ("config-1-no-keys-no-demo", {}),
         ("config-2-no-keys-demo", {"DEMO_MODE": "true"}),
-        ("config-3-dummy-keys", {"GEMINI_API_KEY": "dummy_key_for_testing"}),
+        ("config-3-dummy-keys", {"LLM_API_KEY": "dummy_key_for_testing"}),
     ]
 
     for config_name, env_overrides in configs:

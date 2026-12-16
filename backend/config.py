@@ -32,12 +32,18 @@ class Settings(BaseSettings):
     """Application settings."""
 
     # ------------------------------------------------------------------
-    # LLM (Google Gemini)
+    # LLM (single provider key — Groq, OpenAI-compatible, or any OpenAI-like API)
     # ------------------------------------------------------------------
-    GEMINI_API_KEY: Optional[SecretStr] = Field(default=None)
-    GEMINI_API_KEY_1: Optional[SecretStr] = Field(default=None)
-    GEMINI_API_KEY_2: Optional[SecretStr] = Field(default=None)
-    GEMINI_MODEL: str = Field(default="gemini-2.0-flash-lite")
+    LLM_BASE_URL: str = Field(default="https://api.groq.com/openai/v1")
+    LLM_API_KEY: Optional[SecretStr] = Field(default=None)
+    LLM_MODEL: str = Field(default="llama-3.1-8b-instant")
+    LLM_FALLBACK_MODEL: str = Field(default="llama-3.1-8b-instant")
+
+    # ------------------------------------------------------------------
+    # Search providers
+    # ------------------------------------------------------------------
+    TAVILY_API_KEY: Optional[SecretStr] = Field(default=None)
+    SEARCH_PROVIDER: str = Field(default="tavily")  # tavily | duckduckgo | none
 
     # ------------------------------------------------------------------
     # Search / scraping (optional integrations)
@@ -92,34 +98,23 @@ class Settings(BaseSettings):
     # ------------------------------------------------------------------
 
     @property
-    def gemini_keys(self) -> List[str]:
-        """Return deduplicated, non-placeholder Gemini API keys in priority order.
-
-        Priority: GEMINI_API_KEY_2 -> GEMINI_API_KEY_1 -> GEMINI_API_KEY
-        """
-        keys: List[str] = []
-        for key_field in (
-            self.GEMINI_API_KEY_2,
-            self.GEMINI_API_KEY_1,
-            self.GEMINI_API_KEY,
-        ):
-            if key_field is None:
-                continue
-            raw = key_field.get_secret_value()
-            if _is_placeholder(raw):
-                continue
-            cleaned = raw.strip().strip('"').strip("'")
-            if cleaned and cleaned not in keys:
-                keys.append(cleaned)
-        return keys
-
-    @property
-    def has_gemini(self) -> bool:
-        return len(self.gemini_keys) > 0
+    def has_llm(self) -> bool:
+        """True if a non-placeholder LLM API key is configured."""
+        return (
+            self.LLM_API_KEY is not None
+            and not _is_placeholder(self.LLM_API_KEY.get_secret_value())
+        )
 
     @property
     def has_supabase(self) -> bool:
         return bool(self.SUPABASE_URL and self.SUPABASE_SERVICE_ROLE_KEY)
+
+    @property
+    def has_tavily(self) -> bool:
+        return (
+            self.TAVILY_API_KEY is not None
+            and not _is_placeholder(self.TAVILY_API_KEY.get_secret_value())
+        )
 
     @property
     def has_apify(self) -> bool:
@@ -134,6 +129,17 @@ class Settings(BaseSettings):
         )
 
     @property
+    def effective_search_provider(self) -> str:
+        """Return the search provider that will actually be used.
+
+        If SEARCH_PROVIDER=tavily but no Tavily key is configured, fall back
+        to duckduckgo automatically.
+        """
+        if self.SEARCH_PROVIDER == "tavily" and not self.has_tavily:
+            return "duckduckgo"
+        return self.SEARCH_PROVIDER
+
+    @property
     def allowed_origins_list(self) -> List[str]:
         return [o.strip() for o in self.ALLOWED_ORIGINS.split(",") if o.strip()]
 
@@ -142,8 +148,11 @@ class Settings(BaseSettings):
         return {
             "environment": self.ENVIRONMENT,
             "demo_mode": self.DEMO_MODE,
-            "gemini": "configured" if self.has_gemini else "missing",
-            "gemini_model": self.GEMINI_MODEL if self.has_gemini else None,
+            "llm": "configured" if self.has_llm else "missing",
+            "llm_base_url": self.LLM_BASE_URL if self.has_llm else None,
+            "llm_model": self.LLM_MODEL if self.has_llm else None,
+            "search_provider": self.effective_search_provider,
+            "tavily": "configured" if self.has_tavily else "missing",
             "supabase": "configured" if self.has_supabase else "missing",
             "apify": "configured" if self.has_apify else "missing",
             "admin_api_key": "configured" if self.has_admin_key else "missing",

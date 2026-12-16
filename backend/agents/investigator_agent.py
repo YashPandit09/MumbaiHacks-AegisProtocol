@@ -1,7 +1,8 @@
 """
 Investigator Agent
 
-This agent provides final verdict on claims using Google Gemini for high reasoning.
+This agent provides final verdict on claims using an LLM (OpenAI-compatible API, e.g. Groq)
+for high reasoning.
 Phase 2: Returns dictionary responses only (no database integration yet).
 """
 
@@ -18,57 +19,58 @@ settings = get_settings()
 class InvestigatorAgent:
     """
     Agent responsible for investigating claims and providing final verdicts.
-    Uses Gemini for advanced reasoning and analysis.
+    Uses an LLM for advanced reasoning and analysis.
     """
 
     def __init__(self):
         """
-        Initialize the Investigator Agent with Google Gemini configuration.
+        Initialize the Investigator Agent with LLM configuration.
 
-        Construction is cheap and side-effect free. No ValueError is raised
-        if no Gemini key is configured — callers must check `can_process()`
+        Construction is cheap and side-effect free. No error is raised
+        if no LLM key is configured — callers must check `can_process()`
         or handle the fallback at call time.
         """
         print("[InvestigatorAgent] Initializing Investigator Agent")
-        # Use settings for key priority: GEMINI_API_KEY_2 → GEMINI_API_KEY_1 → GEMINI_API_KEY
-        keys = settings.gemini_keys
-        self.api_key: Optional[str] = keys[0] if keys else None
-        self.model_name = settings.GEMINI_MODEL
-
-        if self.api_key:
-            print(f"[InvestigatorAgent] Using API key: {self.api_key[:10]}...")
-            print(f"[InvestigatorAgent] Using model: {self.model_name}")
+        if settings.has_llm:
+            print("[InvestigatorAgent] Using API key: ***REDACTED***")
+            print(f"[InvestigatorAgent] Using model: {settings.LLM_MODEL}")
         else:
-            print("[InvestigatorAgent] No Gemini API key configured — will return fallback data.")
+            print(
+                "[InvestigatorAgent] No LLM API key configured — will return fallback data."
+            )
 
     def can_process(self) -> bool:
-        """Return True if a Gemini API key is available for live calls."""
-        return self.api_key is not None
+        """Return True if an LLM API key is available for live calls."""
+        return settings.has_llm
 
-    def _call_gemini(self, prompt: str) -> str:
+    def _call_llm(self, prompt: str) -> str:
         """
-        Call Gemini text model via HTTP and return the first text candidate.
+        Call the LLM via HTTP and return the assistant message.
         """
-        if not self.api_key:
-            raise RuntimeError("Gemini API key not configured")
-        print("[InvestigatorAgent] Calling Gemini via HTTP API...")
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model_name}:generateContent"
-        headers = {"Content-Type": "application/json"}
-        payload = {
-            "contents": [
-                {
-                    "parts": [
-                        {"text": prompt}
-                    ]
-                }
-            ]
+        if not settings.has_llm:
+            raise RuntimeError("LLM API key not configured")
+        print("[InvestigatorAgent] Calling LLM via HTTP API...")
+        url = f"{settings.LLM_BASE_URL.rstrip('/')}/chat/completions"
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {settings.LLM_API_KEY.get_secret_value()}",
         }
-        params = {"key": self.api_key}
-        resp = requests.post(url, headers=headers, params=params, json=payload, timeout=30)
+        payload = {
+            "model": settings.LLM_MODEL,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": prompt,
+                }
+            ],
+            "temperature": 0.3,
+            "max_tokens": 1000,
+        }
+        resp = requests.post(url, headers=headers, json=payload, timeout=30)
         resp.raise_for_status()
         data = resp.json()
         try:
-            return data["candidates"][0]["content"]["parts"][0]["text"]
+            return data["choices"][0]["message"]["content"]
         except Exception:
             # Fallback: return raw JSON string
             return json.dumps(data)
@@ -113,7 +115,7 @@ class InvestigatorAgent:
             fallback_response["demo"] = True
 
         if not self.can_process():
-            print("[InvestigatorAgent] No Gemini key — returning fallback verdict")
+            print("[InvestigatorAgent] No LLM key — returning fallback verdict")
             return fallback_response
 
         try:
@@ -154,10 +156,10 @@ GUIDELINES:
 
 Return ONLY the JSON object, nothing else."""
 
-            print("[InvestigatorAgent] Sending investigation request to Gemini...")
+            print("[InvestigatorAgent] Sending investigation request to LLM...")
 
-            # Call Gemini API via HTTP
-            raw_text = self._call_gemini(prompt)
+            # Call LLM API via HTTP
+            raw_text = self._call_llm(prompt)
 
             print(f"[InvestigatorAgent] Received response ({len(raw_text)} characters)")
             print(f"[InvestigatorAgent] Raw response preview: {raw_text[:150]}...")

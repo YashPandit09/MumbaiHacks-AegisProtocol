@@ -12,7 +12,7 @@ def test_is_placeholder():
     assert _is_placeholder(None) is True
     assert _is_placeholder("") is True
     assert _is_placeholder("   ") is True
-    assert _is_placeholder("your-gemini-api-key-here-replace-me") is True
+    assert _is_placeholder("your-llm-api-key-here-replace-me") is True
     assert _is_placeholder("changeme") is True
     assert _is_placeholder("sk-") is True
     assert _is_placeholder("sk-actual-real-key-value-here") is False
@@ -22,45 +22,47 @@ def test_is_placeholder():
 def test_secret_str_placeholder_treated_as_missing():
     """Placeholder SecretStr values should be treated as not configured."""
     s = Settings(
-        GEMINI_API_KEY="your-gemini-api-key-here-replace-me",
-        GEMINI_API_KEY_1=None,
-        GEMINI_API_KEY_2=None,
+        LLM_API_KEY="your-llm-api-key-here-replace-me",
     )
-    assert s.has_gemini is False
-    assert len(s.gemini_keys) == 0
+    assert s.has_llm is False
 
 
 def test_secret_str_real_key_configured():
     """Real SecretStr values should be detected as configured."""
     s = Settings(
-        GEMINI_API_KEY="sk-real-gemini-key-value-here",
-        GEMINI_API_KEY_1=None,
-        GEMINI_API_KEY_2=None,
+        LLM_API_KEY="sk-real-llm-key-value-here",
     )
-    assert s.has_gemini is True
-    assert len(s.gemini_keys) == 1
+    assert s.has_llm is True
 
 
-def test_gemini_key_priority_order():
-    """Priority: GEMINI_API_KEY_2 -> GEMINI_API_KEY_1 -> GEMINI_API_KEY."""
+def test_effective_search_provider_tavily_with_key():
+    """Tavily provider is used when key is configured."""
     s = Settings(
-        GEMINI_API_KEY="key-primary",
-        GEMINI_API_KEY_1="key-fallback-1",
-        GEMINI_API_KEY_2="key-fallback-2",
+        SEARCH_PROVIDER="tavily",
+        TAVILY_API_KEY="tvly-real-tavily-key-value",
     )
-    keys = s.gemini_keys
-    assert keys == ["key-fallback-2", "key-fallback-1", "key-primary"]
+    assert s.effective_search_provider == "tavily"
 
 
-def test_gemini_key_dedup():
-    """Duplicate keys should be deduplicated."""
+def test_effective_search_provider_tavily_falls_back_to_duckduckgo():
+    """Tavily falls back to duckduckgo when no key is configured."""
     s = Settings(
-        GEMINI_API_KEY="same-key",
-        GEMINI_API_KEY_1="same-key",
-        GEMINI_API_KEY_2="different-key",
+        SEARCH_PROVIDER="tavily",
+        TAVILY_API_KEY="your-tavily-api-key-here-replace-me",
     )
-    keys = s.gemini_keys
-    assert keys == ["different-key", "same-key"]
+    assert s.effective_search_provider == "duckduckgo"
+
+
+def test_effective_search_provider_duckduckgo():
+    """DuckDuckGo provider is used as-is."""
+    s = Settings(SEARCH_PROVIDER="duckduckgo")
+    assert s.effective_search_provider == "duckduckgo"
+
+
+def test_effective_search_provider_none():
+    """None provider returns none."""
+    s = Settings(SEARCH_PROVIDER="none")
+    assert s.effective_search_provider == "none"
 
 
 def test_has_admin_key():
@@ -74,21 +76,21 @@ def test_has_admin_key():
     assert s.has_admin_key is True
 
 
-def test_has_apify():
-    s = Settings(APIFY_TOKEN=None)
-    assert s.has_apify is False
+def test_has_tavily():
+    s = Settings(TAVILY_API_KEY=None)
+    assert s.has_tavily is False
 
-    s = Settings(APIFY_TOKEN="your-apify-token-here-replace-me")
-    assert s.has_apify is False
+    s = Settings(TAVILY_API_KEY="your-tavily-api-key-here-replace-me")
+    assert s.has_tavily is False
 
-    s = Settings(APIFY_TOKEN="real-apify-token-abcde")
-    assert s.has_apify is True
+    s = Settings(TAVILY_API_KEY="tvly-real-tavily-key-abcde")
+    assert s.has_tavily is True
 
 
 def test_safe_summary_no_secrets():
     """safe_summary() must never contain secret values."""
     s = Settings(
-        GEMINI_API_KEY="sk-very-secret-gemini-key-12345",
+        LLM_API_KEY="sk-very-secret-llm-key-12345",
         ADMIN_API_KEY="sk-very-secret-admin-key-67890",
     )
     summary = s.safe_summary()
@@ -96,5 +98,5 @@ def test_safe_summary_no_secrets():
     assert "sk-very-secret" not in summary_str
     assert "12345" not in summary_str
     assert "67890" not in summary_str
-    assert summary["gemini"] == "configured"
+    assert summary["llm"] == "configured"
     assert summary["admin_api_key"] == "configured"

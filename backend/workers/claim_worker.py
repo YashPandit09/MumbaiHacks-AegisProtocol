@@ -24,7 +24,7 @@ from backend.db.database import (
     get_claim_by_id,
     update_claim_status,
     update_claim_final_result,
-    insert_evidence,
+    insert_evidence_bulk,
 )
 
 settings = get_settings()
@@ -160,13 +160,19 @@ async def _process_claim_pipeline(claim_id: str):
         selected_stance = "neutral"
         logger.info(f"[ClaimWorker] [{claim_id}] No evidence available, using placeholder")
 
-    # Step 8: Insert ONE evidence item into database
+    # Step 8: Insert evidence items into database (bulk)
     logger.info(f"[ClaimWorker] [{claim_id}] Inserting evidence into database")
-    insert_evidence(
+    evidence_items = []
+    for ev in refuting_evidence[:1] + supporting_evidence[:1]:
+        if ev:
+            evidence_items.append({
+                "source_url": None,  # No URLs in current phase
+                "summary": ev,
+                "stance": "refuting" if ev in refuting_evidence else "supporting",
+            })
+    insert_evidence_bulk(
         claim_id=claim_id,
-        source_url=None,  # No URLs in current phase
-        summary=selected_evidence,
-        stance=selected_stance,
+        items=evidence_items,
     )
 
     # Step 9: Update claim with final results

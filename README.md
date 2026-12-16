@@ -1,13 +1,13 @@
 # Aegis Enterprise — Multi-Agent Misinformation Detection & Financial Watchdog
 
-A FastAPI and Google Gemini multi-agent system designed to ingest claims, gather web and news evidence, evaluate veracity with confidence scoring, correlate viral misinformation with stock-market anomalies, and persist claims, evidence, and response measures in Supabase (PostgreSQL).
+A FastAPI multi-agent system designed to ingest claims, gather web and news evidence, evaluate veracity with confidence scoring, correlate viral misinformation with stock-market anomalies, and persist claims, evidence, and response measures in Supabase (PostgreSQL).
 
 ---
 
 ## Tech Stack
 
 - **Backend & API:** Python, FastAPI, Uvicorn, Pydantic
-- **AI & Agents:** Google Gemini (`google-generativeai`) across `ClaimIngestionAgent`, `ResearchAgent`, `InvestigatorAgent`, `CoordinatorAgent`, `ScoutAgent`, `TrendingAgent`, and `PersonalAgent`
+- **AI & Agents:** LLM (OpenAI-compatible API, e.g. Groq) across `ClaimIngestionAgent`, `ResearchAgent`, `InvestigatorAgent`, `CoordinatorAgent`, `ScoutAgent`, `TrendingAgent`, and `PersonalAgent`
 - **Database:** Supabase (PostgreSQL) via `supabase` Python client (with in-memory fallback when credentials are absent)
 - **Data & Integrations:** `pandas`, `numpy`, `requests`, `aiohttp`, `feedparser`, `beautifulsoup4`, `duckduckgo-search`, `apify-client`, `pytrends`, `twilio`, `yfinance`
 - **Frontend:** Static HTML, CSS, and JavaScript served by FastAPI (`frontend/`)
@@ -19,7 +19,7 @@ A FastAPI and Google Gemini multi-agent system designed to ingest claims, gather
 ### 1. Prerequisites
 - Python 3.10+
 - A Supabase project (optional; runs with in-memory fallback if omitted)
-- Google Gemini API key
+- LLM API key (e.g. Groq)
 
 ### 2. Setting up keys
 
@@ -33,14 +33,16 @@ Then edit `.env` and replace each `your-...-here-replace-me` placeholder with a 
 
 | Variable | Purpose | Required | How to get |
 |---|---|---|---|
-| `GEMINI_API_KEY` | Google Gemini AI for claim verification | Yes (unless DEMO_MODE) | https://aistudio.google.com/app/apikey |
-| `GEMINI_API_KEY_1` / `_2` | Fallback Gemini keys | No | Same as above |
-| `ADMIN_API_KEY` | Admin key for Scout stock analysis | Yes (unless DEMO_MODE) | Generate: `openssl rand -hex 32` |
+| `LLM_API_KEY` | LLM API key for claim verification | Yes (unless DEMO_MODE) | https://console.groq.com/keys |
+| `LLM_BASE_URL` | Base URL of the LLM API | No | Default: `https://api.groq.com/openai/v1` |
+| `TAVILY_API_KEY` | Tavily Search API key | No | https://app.tavily.com/ |
+| `SEARCH_PROVIDER` | Search provider: tavily/duckduckgo/none | No | Default: `tavily` |
 | `APIFY_TOKEN` | Apify scraping (Instagram/Twitter) | No | https://console.apify.com/ |
 | `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` | Database persistence | No | Supabase → Settings → API |
 | `TWILIO_*` | WhatsApp/SMS alerts | No | https://www.twilio.com/ |
 | `ALLOWED_ORIGINS` | CORS origins | No | Default: `http://localhost:8000` |
 | `DEMO_MODE` | Return labeled demo data instead of requiring keys | No | `true` or `false` |
+| `ADMIN_API_KEY` | Admin key (optional now; required in production) | No | Generate: `openssl rand -hex 32` |
 
 `.env` is gitignored — never commit real keys. See `docs/KEY_ROTATION.md` for rotation instructions.
 
@@ -49,14 +51,6 @@ Then edit `.env` and replace each `your-...-here-replace-me` placeholder with a 
 git clone https://github.com/Shaunakrane914/Hacks.git
 cd Hacks
 pip install -r requirements.txt
-```
-
-### 3. Configure Environment Variables
-Create a `.env` file at the repository root (see `ENV_SETUP.md`):
-```env
-GEMINI_API_KEY=your_gemini_api_key
-SUPABASE_URL=your_supabase_project_url
-SUPABASE_SERVICE_ROLE_KEY=your_supabase_service_role_key
 ```
 
 ### 4. Initialize Database Tables (Supabase)

@@ -27,19 +27,22 @@ async def healthz():
 async def readyz():
     """Readiness check — reports dependency configuration status.
 
-    Returns 200 if the core path (db or in-memory fallback + gemini or demo
+    Returns 200 if the core path (db or in-memory fallback + llm or demo
     mode) can work, else 503. Presence checks only — no network calls, no
     secrets in the response.
     """
     deps = {
-        "gemini": "configured" if settings.has_gemini else "missing",
+        "llm": "configured" if settings.has_llm else "missing",
+        "llm_base_url": settings.LLM_BASE_URL if settings.has_llm else None,
         "supabase": "configured" if settings.has_supabase else "missing",
+        "tavily": "configured" if settings.has_tavily else "missing",
+        "search_provider": settings.effective_search_provider,
         "apify": "configured" if settings.has_apify else "missing",
         "admin_api_key": "configured" if settings.has_admin_key else "missing",
     }
 
-    # Core path is healthy if we have Gemini or DEMO_MODE
-    core_ok = settings.has_gemini or settings.DEMO_MODE
+    # Core path is healthy if we have LLM or DEMO_MODE
+    core_ok = settings.has_llm or settings.DEMO_MODE
     status = "ok" if core_ok else "degraded"
     http_status = 200 if core_ok else 503
 

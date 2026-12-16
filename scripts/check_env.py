@@ -40,32 +40,58 @@ def print_table(settings) -> int:
     rows = []
 
     # LLM (required unless DEMO_MODE)
-    gemini_keys = settings.gemini_keys
-    if gemini_keys:
-        total = sum(len(k) for k in gemini_keys)
+    if settings.has_llm:
+        raw = settings.LLM_API_KEY.get_secret_value()
         rows.append(
-            ("GEMINI_API_KEY / _1 / _2", "set", f"{len(gemini_keys)} key(s), {total} total chars", "LLM")
+            (
+                "LLM_API_KEY",
+                "set",
+                _masked(settings.LLM_API_KEY),
+                f"LLM (base: {settings.LLM_BASE_URL})",
+            )
         )
     else:
         status = "missing" if not settings.DEMO_MODE else "missing (demo mode ok)"
-        rows.append(("GEMINI_API_KEY / _1 / _2", status, "—", "LLM (required unless DEMO_MODE)"))
+        rows.append(
+            ("LLM_API_KEY", status, "—", "LLM (required unless DEMO_MODE)")
+        )
 
-    # Admin key
+    # LLM model
+    rows.append(("LLM_MODEL", "set", settings.LLM_MODEL, "LLM model"))
+    rows.append(("LLM_FALLBACK_MODEL", "set", settings.LLM_FALLBACK_MODEL, "LLM fallback model"))
+
+    # Search provider
+    rows.append(("SEARCH_PROVIDER", "set", settings.effective_search_provider, "Search provider"))
+
+    # Tavily (optional)
+    if settings.has_tavily:
+        rows.append(
+            ("TAVILY_API_KEY", "set", _masked(settings.TAVILY_API_KEY), "Tavily web search")
+        )
+    else:
+        rows.append(
+            ("TAVILY_API_KEY", "missing", "—", "Optional (falls back to DuckDuckGo)")
+        )
+
+    # Admin key (optional now)
     if settings.has_admin_key:
         rows.append(
-            ("ADMIN_API_KEY", "set", _masked(settings.ADMIN_API_KEY), "App security")
+            ("ADMIN_API_KEY", "set", _masked(settings.ADMIN_API_KEY), "App security (future)")
         )
     else:
-        status = "missing" if not settings.DEMO_MODE else "missing (demo mode ok)"
-        rows.append(("ADMIN_API_KEY", status, "—", "App security (required unless DEMO_MODE)"))
+        rows.append(
+            ("ADMIN_API_KEY", "missing", "—", "Optional now; required in production")
+        )
 
-    # Search / scraping (optional)
+    # Search / scraping (optional integrations)
     if settings.has_apify:
         rows.append(
             ("APIFY_TOKEN", "set", _masked(settings.APIFY_TOKEN), "Instagram/Twitter scraping")
         )
     else:
-        rows.append(("APIFY_TOKEN", "missing", "—", "Optional (Trending/Personal Watch degraded)"))
+        rows.append(
+            ("APIFY_TOKEN", "missing", "—", "Optional (Trending/Personal Watch degraded)")
+        )
 
     # Supabase (left untouched — handled separately)
     if settings.has_supabase:
@@ -89,7 +115,6 @@ def print_table(settings) -> int:
     rows.append(("ENVIRONMENT", "set", settings.ENVIRONMENT, "App mode"))
     rows.append(("DEMO_MODE", "set", str(settings.DEMO_MODE), "Demo mode"))
     rows.append(("LOG_LEVEL", "set", settings.LOG_LEVEL, "Logging"))
-    rows.append(("GEMINI_MODEL", "set", settings.GEMINI_MODEL, "LLM model"))
 
     # Print table
     widths = [max(len(r[0]) for r in rows), max(len(r[1]) for r in rows)]
@@ -118,19 +143,28 @@ def live_check(settings) -> list:
     """
     results = []
 
-    # LLM: models.list via Google Generative AI
-    if settings.has_gemini:
+    # LLM: chat completions via OpenAI-compatible API
+    if settings.has_llm:
         try:
-            import google.generativeai as genai
+            import requests
 
-            api_key = settings.gemini_keys[0]
-            genai.configure(api_key=api_key)
-            model = genai.GenerativeModel(settings.GEMINI_MODEL)
+            url = f"{settings.LLM_BASE_URL.rstrip('/')}/chat/completions"
+            headers = {
+                "Authorization": f"Bearer {settings.LLM_API_KEY.get_secret_value()}",
+                "Content-Type": "application/json",
+            }
+            payload = {
+                "model": settings.LLM_MODEL,
+                "messages": [{"role": "user", "content": "Say 'ok'"}],
+                "max_tokens": 5,
+            }
             start = time.time()
-            # models.list is lightweight; just list models
-            models = list(genai.list_models())
+            r = requests.post(url, headers=headers, json=payload, timeout=15)
             latency = int((time.time() - start) * 1000)
-            results.append(("Gemini (models.list)", "OK", latency, f"{len(models)} models listed"))
+            if r.status_code == 200:
+                results.append(("LLM (chat/completions)", "OK", latency, "chat completed"))
+            else:
+                results.append(("LLM (chat/completions)", "FAIL", latency, f"HTTP {r.status_code}"))
         except Exception as e:
             latency = 0
             reason = str(e)[:80]
@@ -140,23 +174,23 @@ def live_check(settings) -> list:
                 reason = "429 rate limited"
             elif "network" in reason.lower() or "connection" in reason.lower():
                 reason = "network error"
-            results.append(("Gemini (models.list)", "FAIL", latency, reason))
+            results.append(("LLM (chat/completions)", "FAIL", latency, reason))
     else:
-        results.append(("Gemini (models.list)", "SKIP", 0, "not configured"))
+        results.append(("LLM (chat/completions)", "SKIP", 0, "not configured"))
 
-    # Tavily: tiny search (only if TVLY key present in env, not via settings)
-    # (Tavily is not a settings field; check env directly)
-    import os
-
-    tvly_key = os.environ.get("TVLY_API_KEY", "")
-    if tvly_key and not _is_placeholder(tvly_key):
+    # Tavily: tiny search (only if key present)
+    if settings.has_tavily:
         try:
             import requests
 
             start = time.time()
             r = requests.post(
                 "https://api.tavily.com/search",
-                json={"api_key": tvly_key, "query": "test", "max_results": 1},
+                json={
+                    "api_key": settings.TAVILY_API_KEY.get_secret_value(),
+                    "query": "test",
+                    "max_results": 1,
+                },
                 timeout=10,
             )
             latency = int((time.time() - start) * 1000)

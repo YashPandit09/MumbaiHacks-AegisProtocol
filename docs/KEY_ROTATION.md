@@ -15,40 +15,39 @@ For every key:
 
 ---
 
-## 1. GEMINI_API_KEY / GEMINI_API_KEY_1 / GEMINI_API_KEY_2
+## 1. LLM_API_KEY (Groq or OpenAI-compatible)
 
-**Provider:** Google AI Studio (https://aistudio.google.com/app/apikey)
+**Provider:** Groq (https://console.groq.com/keys) or any OpenAI-compatible LLM provider
 
 **Rotation order:**
 
-1. Create a new Gemini API key in AI Studio.
-2. Add it as `GEMINI_API_KEY_2` (next in priority), keep the old key as `GEMINI_API_KEY_1`.
+1. Create a new API key in the provider console.
+2. Add it as `LLM_API_KEY` in `.env` and host env vars.
 3. Run `check_env.py --live` to verify the new key works.
-4. Deploy/restart. The app uses `GEMINI_API_KEY_2 → GEMINI_API_KEY_1 → GEMINI_API_KEY` priority.
-5. Revoke the oldest key in AI Studio.
-6. Remove the revoked key from `.env` and host env vars.
+4. Deploy/restart. The app uses the single `LLM_API_KEY` value.
+5. Revoke the old key in the provider console.
 
-**Fallback:** If all Gemini keys fail and `DEMO_MODE=false`, affected routes return
-HTTP 503 with `{"code": "gemini_not_configured"}`. The app does not crash.
+**Fallback:** If the LLM key fails and `DEMO_MODE=false`, affected routes return
+HTTP 503 with `{"code": "llm_not_configured"}`. The app does not crash.
 
 ---
 
-## 2. ADMIN_API_KEY
+## 2. TAVILY_API_KEY
 
-**Provider:** Self-generated (any strong random string, e.g. `openssl rand -hex 32`)
+**Provider:** Tavily Search (https://app.tavily.com/)
 
-**Used by:** Scout stock analysis (`POST /scout/analyze`) when `DEMO_MODE=false`.
+**Used by:** Web search for evidence gathering when `SEARCH_PROVIDER=tavily`.
 
 **Rotation order:**
 
-1. Generate a new key: `openssl rand -hex 32`
-2. Update `ADMIN_API_KEY` in `.env` and host env vars.
+1. Create a new Tavily API key in the Tavily dashboard.
+2. Update `TAVILY_API_KEY` in `.env` and host env vars.
 3. Run `check_env.py --live`.
 4. Restart the app.
-5. Revoke/destroy the old key.
+5. Revoke the old key in the Tavily dashboard.
 
-**Fallback:** If not configured and `DEMO_MODE=false`, `/scout/analyze` returns
-HTTP 503 with `{"code": "admin_not_configured"}`.
+**Fallback:** If not configured and `SEARCH_PROVIDER=tavily`, the system falls
+back to DuckDuckGo search automatically (unofficial, rate-limited).
 
 ---
 
@@ -67,7 +66,7 @@ HTTP 503 with `{"code": "admin_not_configured"}`.
 5. Revoke the old token in Apify Console.
 
 **Fallback:** If not configured, Instagram/Twitter scraping is skipped. Web search
-(DuckDuckGo) and Google News RSS still work. The app is fully functional.
+and Google News RSS still work. The app is fully functional.
 
 ---
 
@@ -108,12 +107,29 @@ lost on restart.
 
 ---
 
-## 6. GEMINI_MODEL
+## 6. ADMIN_API_KEY
 
-**Provider:** Google AI Studio
+**Provider:** Self-generated (any strong random string, e.g. `openssl rand -hex 32`)
 
-**Rotation:** Not a secret — update the model name in `.env` and restart if you want
-to switch models (e.g., to a newer Gemini version).
+**Used by:** Will protect write/expensive endpoints in a future security-hardening step.
+Currently optional — not enforced anywhere.
+
+**Rotation order:**
+
+1. Generate a new key: `openssl rand -hex 32`
+2. Update `ADMIN_API_KEY` in `.env` and host env vars.
+3. Run `check_env.py --live`.
+4. Restart the app.
+5. Revoke/destroy the old key.
+
+---
+
+## 7. LLM_MODEL / LLM_FALLBACK_MODEL / SEARCH_PROVIDER
+
+**Provider:** N/A (configuration values, not secrets)
+
+**Rotation:** Not secrets — update values in `.env` and restart if you want to
+switch models or search providers.
 
 ---
 
@@ -126,10 +142,10 @@ If you suspect a key is compromised:
 3. Restart the app.
 4. Run `check_env.py --live` to confirm the remaining keys work.
 
-If **all** Gemini keys are revoked and `DEMO_MODE=false`, the app degrades gracefully:
-- `POST /claims/submit` → 503 `gemini_not_configured`
-- `POST /trending/scan` → 503 `gemini_not_configured`
-- `POST /defense/generate` → 503 `gemini_not_configured`
-- `POST /personal/scan` → 503 `gemini_not_configured`
+If the LLM key is revoked and `DEMO_MODE=false`, the app degrades gracefully:
+- `POST /claims/submit` → 503 `llm_not_configured`
+- `POST /trending/scan` → 503 `llm_not_configured`
+- `POST /defense/generate` → 503 `llm_not_configured`
+- `POST /personal/scan` → 503 `llm_not_configured`
 
 Set `DEMO_MODE=true` temporarily to return labeled demo data while you obtain new keys.

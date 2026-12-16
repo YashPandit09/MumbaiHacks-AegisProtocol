@@ -59,13 +59,13 @@ async def trending_scan(request: TrendingScanRequest):
     """
     logger.info(f"[API] POST /trending/scan - asset={request.asset_name}")
 
-    # Fail safely if Gemini is not configured and we are not in demo mode
-    if not settings.has_gemini and not settings.DEMO_MODE:
+    # Fail safely if LLM is not configured and we are not in demo mode
+    if not settings.has_llm and not settings.DEMO_MODE:
         raise HTTPException(
             status_code=503,
             detail={
-                "error": "Gemini API is not configured. Set GEMINI_API_KEY or enable DEMO_MODE.",
-                "code": "gemini_not_configured",
+                "error": "LLM API is not configured. Set LLM_API_KEY or enable DEMO_MODE.",
+                "code": "llm_not_configured",
             },
         )
 
@@ -74,7 +74,11 @@ async def trending_scan(request: TrendingScanRequest):
         result = agent.scan(request.asset_name, request.identifiers)
 
         # Check for critical threats
-        alerts = check_critical_threats(result)
+        try:
+            alerts = check_critical_threats(result)
+        except Exception as e:
+            logger.error(f"[API] Critical threats check failed: {e}")
+            alerts = []
         result["alerts"] = alerts
 
         return result
@@ -163,16 +167,6 @@ async def analyze_stock_live(request: ScoutAnalyzeRequest):
     Returns stock metrics, company news, CEO news, and market analysis.
     """
     logger.info(f"[API] POST /scout/analyze - ticker={request.ticker}")
-
-    # Fail safely if ADMIN API key is not configured and we are not in demo mode
-    if not settings.has_admin_key and not settings.DEMO_MODE:
-        raise HTTPException(
-            status_code=503,
-            detail={
-                "error": "Admin API key is not configured. Set ADMIN_API_KEY or enable DEMO_MODE.",
-                "code": "admin_not_configured",
-            },
-        )
 
     try:
         scout = ScoutAgent()
@@ -278,13 +272,13 @@ async def personal_watch_scan(request: PersonalScanRequest):
     """Trigger a Personal Watch scan for a VIP."""
     logger.info(f"[API] POST /personal/scan - VIP: {request.name}")
 
-    # Fail safely if Gemini is not configured and we are not in demo mode
-    if not settings.has_gemini and not settings.DEMO_MODE:
+    # Fail safely if LLM is not configured and we are not in demo mode
+    if not settings.has_llm and not settings.DEMO_MODE:
         raise HTTPException(
             status_code=503,
             detail={
-                "error": "Gemini API is not configured. Set GEMINI_API_KEY or enable DEMO_MODE.",
-                "code": "gemini_not_configured",
+                "error": "LLM API is not configured. Set LLM_API_KEY or enable DEMO_MODE.",
+                "code": "llm_not_configured",
             },
         )
 
@@ -313,13 +307,13 @@ async def generate_defense_endpoint(request: DefenseRequest):
     """Generate a PR defense statement using Gemini."""
     logger.info(f"[API] POST /defense/generate")
 
-    # Fail safely if Gemini is not configured and we are not in demo mode
-    if not settings.has_gemini and not settings.DEMO_MODE:
+    # Fail safely if LLM is not configured and we are not in demo mode
+    if not settings.has_llm and not settings.DEMO_MODE:
         raise HTTPException(
             status_code=503,
             detail={
-                "error": "Gemini API is not configured. Set GEMINI_API_KEY or enable DEMO_MODE.",
-                "code": "gemini_not_configured",
+                "error": "LLM API is not configured. Set LLM_API_KEY or enable DEMO_MODE.",
+                "code": "llm_not_configured",
             },
         )
 

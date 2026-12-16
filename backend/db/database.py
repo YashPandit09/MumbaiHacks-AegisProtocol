@@ -6,7 +6,7 @@ Handles all CRUD operations for claims and evidence tables.
 """
 
 import logging
-from typing import Dict, Optional, List
+from typing import Dict, Optional, List, Any
 from supabase import create_client, Client
 import uuid
 from datetime import datetime
@@ -282,6 +282,75 @@ def update_claim_final_result(
         error_msg = f"Error updating claim final results: {str(e)}"
         logger.error(f"[Database] {error_msg}")
         raise Exception(error_msg)
+
+
+def insert_evidence_bulk(
+    claim_id: str,
+    items: List[Dict[str, Any]],
+) -> List[Dict]:
+    """
+    Insert multiple evidence items for a claim.
+
+    Implemented on the current Supabase/in-memory layer so the next step
+    (SQLAlchemy + Alembic migration) can swap the implementation without
+    changing callers.
+
+    Args:
+        claim_id: Claim ID this evidence is associated with
+        items: List of dicts with keys: source_url, summary, stance
+
+    Returns:
+        List[Dict]: The inserted evidence rows
+
+    Raises:
+        Exception: If database operation fails
+    """
+    logger.info(f"[Database] Inserting {len(items)} evidence items for claim: {claim_id}")
+
+    if not supabase:
+        inserted: List[Dict] = []
+        for item in items:
+            ev = {
+                "id": str(uuid.uuid4()),
+                "claim_id": claim_id,
+                "source_url": item.get("source_url", ""),
+                "summary": item.get("summary", ""),
+                "stance": item.get("stance", "neutral"),
+                "created_at": datetime.utcnow().isoformat(),
+            }
+            _mem_evidence.setdefault(claim_id, []).append(ev)
+            inserted.append(ev)
+        logger.info(f"[Database] [Memory] Inserted {len(inserted)} evidence items for claim {claim_id}")
+        return inserted
+
+    inserted: List[Dict] = []
+    for item in items:
+        stance_value = item.get("stance", "neutral")
+        if stance_value == "supporting":
+            stance_value = "support"
+        elif stance_value == "refuting":
+            stance_value = "refute"
+        elif stance_value not in ("support", "refute", "neutral"):
+            stance_value = "neutral"
+        data = {
+            "claim_id": claim_id,
+            "source_url": item.get("source_url", "") or "",
+            "summary": item.get("summary", ""),
+            "stance": stance_value,
+        }
+        try:
+            response = supabase.table("evidence").insert(data).execute()
+            if response.data:
+                inserted.append(response.data[0])
+        except Exception as e:
+            # Tolerate missing columns (e.g. source_url/domain/title not yet in schema)
+            # Log once and continue with remaining items
+            error_msg = f"Error inserting evidence item: {str(e)}"
+            logger.warning(f"[Database] {error_msg} — continuing with remaining items")
+            continue
+
+    logger.info(f"[Database] Inserted {len(inserted)}/{len(items)} evidence items for claim {claim_id}")
+    return inserted
 
 
 def insert_evidence(

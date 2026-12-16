@@ -4,28 +4,48 @@ This guide will help you set up all the required API keys for the Aegis Protocol
 
 ## Required API Keys
 
-### 1. Google Gemini API Key (Required for AI processing)
+### 1. LLM API Key (Required for AI verification)
 
-**What it's for:** Powers the AI agents for claim verification and analysis
+**What it's for:** Powers the AI agents for claim verification, analysis, and crisis response generation
 
 **How to get it:**
-1. Visit https://aistudio.google.com/app/apikey
-2. Sign in with your Google account
+1. Visit https://console.groq.com/keys (Groq) or your preferred OpenAI-compatible LLM provider
+2. Sign in with your account
 3. Click "Create API Key"
 4. Copy the key
 
 **Where to add it:**
 ```env
-GEMINI_API_KEY=YOUR_KEY_HERE
-GEMINI_API_KEY_1=YOUR_KEY_HERE
-GEMINI_API_KEY_2=YOUR_KEY_HERE
+LLM_BASE_URL=https://api.groq.com/openai/v1
+LLM_API_KEY=YOUR_KEY_HERE
+LLM_MODEL=llama-3.1-8b-instant
+LLM_FALLBACK_MODEL=llama-3.1-8b-instant
 ```
 
-**Cost:** Free tier available (60 requests/minute)
+**Cost:** Free tier available (rate limits apply)
 
 ---
 
-### 2. Apify Token (Optional - for Trending Agent)
+### 2. Search Provider (Optional)
+
+**What it's for:** Web search for evidence gathering during claim verification
+
+**Options:**
+- `tavily` (default): Requires TAVILY_API_KEY — get one at https://app.tavily.com/
+- `duckduckgo`: No key required, but unofficial/best-effort (rate limits possible)
+- `none`: No search, returns empty results
+
+**Where to add it:**
+```env
+SEARCH_PROVIDER=tavily
+TAVILY_API_KEY=YOUR_KEY_HERE
+```
+
+**Note:** If SEARCH_PROVIDER=tavily but no key is set, the system falls back to DuckDuckGo automatically.
+
+---
+
+### 3. Apify Token (Optional - for Trending Agent)
 
 **What it's for:** Scrapes Instagram and social media for paparazzi content analysis
 
@@ -44,7 +64,7 @@ APIFY_TOKEN=YOUR_TOKEN_HERE
 
 ---
 
-### 3. Supabase Database (Optional - for persistence)
+### 4. Supabase Database (Optional - for persistence)
 
 **What it's for:** Stores claims, evidence, and verification results
 
@@ -67,7 +87,7 @@ SUPABASE_SERVICE_ROLE_KEY=YOUR_SERVICE_ROLE_KEY
 ## Quick Setup Steps
 
 1. **Copy the `.env` file template:**
-   - The `.env` file already exists in your project root
+   - Copy `.env.example` to `.env`
    - Open it in a text editor
 
 2. **Add your API keys:**
@@ -78,27 +98,29 @@ SUPABASE_SERVICE_ROLE_KEY=YOUR_SERVICE_ROLE_KEY
    ```bash
    # Stop the current server (Ctrl+C)
    # Then restart it
-   uvicorn backend.main:app --reload
+   uvicorn main:app --reload
    ```
 
 4. **Verify setup:**
    - Check the startup logs
    - Warnings about missing keys should disappear
+   - Run `python scripts/check_env.py` to confirm configuration
 
 ---
 
 ## Priority Levels
 
 **🔴 Must Have:**
-- `GEMINI_API_KEY` - Core AI functionality won't work without this
-- `ADMIN_API_KEY` - Scout stock analysis won't work without this (unless DEMO_MODE)
+- `LLM_API_KEY` - Core AI functionality won't work without this (unless DEMO_MODE=true)
 
 **🟡 Recommended:**
 - `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` - For saving claims permanently
 
 **🟢 Optional (Enhanced Features):**
+- `TAVILY_API_KEY` - Web search for evidence gathering
 - `APIFY_TOKEN` - Instagram scraping for Trending Agent
 - `TWILIO_*` - WhatsApp/SMS alerts
+- `ADMIN_API_KEY` - Optional now; will protect write/expensive endpoints in a future security-hardening step
 
 ---
 
@@ -108,9 +130,10 @@ SUPABASE_SERVICE_ROLE_KEY=YOUR_SERVICE_ROLE_KEY
 - Make sure there are no extra spaces in the `.env` file
 - Ensure the file is named exactly `.env` (not `.env.txt`)
 - Restart the server after making changes
+- Run `python scripts/check_env.py` to diagnose
 
 **Q: Can I test without any API keys?**
-- Yes! The system will work in demo mode with cached sample data
+- Yes! Set `DEMO_MODE=true` and the system will work with labeled demo data
 - You'll see warnings but core functionality remains
 
 **Q: How do I hide my API keys from Git?**
@@ -124,7 +147,8 @@ SUPABASE_SERVICE_ROLE_KEY=YOUR_SERVICE_ROLE_KEY
 
 | Service | Free Tier | Cost After Free |
 |---------|-----------|-----------------|
-| Google Gemini | 60 req/min | Pay-as-you-go |
+| Groq (LLM) | 14,400 req/day | Pay-as-you-go |
+| Tavily Search | 1,000 req/month | Pay-as-you-go |
 | Apify | 5 actors/month | ~$49/month |
 | Supabase | 500MB storage | ~$25/month |
 
@@ -138,5 +162,6 @@ If you run into issues:
 1. Check the server logs for specific error messages
 2. Verify your API keys are valid by testing them in the provider's dashboard
 3. Ensure all services are active and not suspended
+4. Run `python scripts/check_env.py --live` to test provider connectivity
 
 **Note:** The system is designed to degrade gracefully - missing optional keys will reduce features but not break the app.

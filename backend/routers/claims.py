@@ -61,13 +61,13 @@ async def submit_claim(request: ClaimSubmitRequest, background_tasks: Background
     """
     logger.info(f"[API] POST /claims/submit - Claim: {request.claim_text[:50]}...")
 
-    # Fail safely if Gemini is not configured and we are not in demo mode
-    if not settings.has_gemini and not settings.DEMO_MODE:
+    # Fail safely if LLM is not configured and we are not in demo mode
+    if not settings.has_llm and not settings.DEMO_MODE:
         raise HTTPException(
             status_code=503,
             detail={
-                "error": "Gemini API is not configured. Set GEMINI_API_KEY or enable DEMO_MODE.",
-                "code": "gemini_not_configured",
+                "error": "LLM API is not configured. Set LLM_API_KEY or enable DEMO_MODE.",
+                "code": "llm_not_configured",
             },
         )
 

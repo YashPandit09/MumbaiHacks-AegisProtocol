@@ -280,31 +280,50 @@ class TrendingAgent:
         for item in fan_war_tweets:
             analysis_queue.append(item.get("text", "") or "No text")
 
-        # 3. Run Gemini Analysis
+        # 3. Run sentiment analysis via LLM
         if analysis_queue:
             from backend.services.intelligence import analyze_sentiment
             logger.info(f"Analyzing sentiment for {len(analysis_queue)} items...")
-            results = analyze_sentiment(analysis_queue)
-            
+            try:
+                results = analyze_sentiment(analysis_queue)
+            except Exception as e:
+                logger.error(f"Sentiment analysis failed: {e}")
+                results = []
+
             # 4. Merge results back
             current_idx = 0
-            
+
             # News
             for item in news_items:
                 if current_idx < len(results):
-                    item.update(results[current_idx])
+                    result_item = results[current_idx]
+                    if isinstance(result_item, dict):
+                        try:
+                            item.update(result_item)
+                        except Exception as e:
+                            logger.warning(f"Failed to update news item with sentiment result: {e}")
                     current_idx += 1
-            
+
             # Paparazzi
             for item in paparazzi_items:
                 if current_idx < len(results):
-                    item.update(results[current_idx])
+                    result_item = results[current_idx]
+                    if isinstance(result_item, dict):
+                        try:
+                            item.update(result_item)
+                        except Exception as e:
+                            logger.warning(f"Failed to update paparazzi item with sentiment result: {e}")
                     current_idx += 1
-                    
+
             # Fan Wars
             for item in fan_war_tweets:
                 if current_idx < len(results):
-                    item.update(results[current_idx])
+                    result_item = results[current_idx]
+                    if isinstance(result_item, dict):
+                        try:
+                            item.update(result_item)
+                        except Exception as e:
+                            logger.warning(f"Failed to update fan war item with sentiment result: {e}")
                     current_idx += 1
 
         return {

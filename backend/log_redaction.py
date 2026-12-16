@@ -17,9 +17,8 @@ def _secret_values(settings) -> list:
     """Collect all configured secret values that should be redacted."""
     values = []
     for field in (
-        settings.GEMINI_API_KEY,
-        settings.GEMINI_API_KEY_1,
-        settings.GEMINI_API_KEY_2,
+        settings.LLM_API_KEY,
+        settings.TAVILY_API_KEY,
         settings.ADMIN_API_KEY,
         settings.APIFY_TOKEN,
     ):
