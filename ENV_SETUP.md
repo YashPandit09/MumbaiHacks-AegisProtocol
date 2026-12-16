@@ -25,25 +25,7 @@ GEMINI_API_KEY_2=YOUR_KEY_HERE
 
 ---
 
-### 2. Yahoo Finance API Key (Optional - for Scout Agent)
-
-**What it's for:** Fetches real-time stock market data for financial misinformation detection
-
-**How to get it:**
-1. Visit https://www.yahoofinanceapi.com/
-2. Sign up for an account
-3. Get your API key from the dashboard
-
-**Where to add it:**
-```env
-YF_API_KEY=YOUR_KEY_HERE
-```
-
-**Note:** The Scout Agent will work with limited functionality without this key.
-
----
-
-### 3. Apify Token (Optional - for Trending Agent)
+### 2. Apify Token (Optional - for Trending Agent)
 
 **What it's for:** Scrapes Instagram and social media for paparazzi content analysis
 
@@ -62,7 +44,7 @@ APIFY_TOKEN=YOUR_TOKEN_HERE
 
 ---
 
-### 4. Supabase Database (Optional - for persistence)
+### 3. Supabase Database (Optional - for persistence)
 
 **What it's for:** Stores claims, evidence, and verification results
 
@@ -109,13 +91,14 @@ SUPABASE_SERVICE_ROLE_KEY=YOUR_SERVICE_ROLE_KEY
 
 **🔴 Must Have:**
 - `GEMINI_API_KEY` - Core AI functionality won't work without this
+- `ADMIN_API_KEY` - Scout stock analysis won't work without this (unless DEMO_MODE)
 
 **🟡 Recommended:**
 - `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` - For saving claims permanently
 
 **🟢 Optional (Enhanced Features):**
-- `YF_API_KEY` - Real-time stock data for Scout Agent
 - `APIFY_TOKEN` - Instagram scraping for Trending Agent
+- `TWILIO_*` - WhatsApp/SMS alerts
 
 ---
 
@@ -142,7 +125,6 @@ SUPABASE_SERVICE_ROLE_KEY=YOUR_SERVICE_ROLE_KEY
 | Service | Free Tier | Cost After Free |
 |---------|-----------|-----------------|
 | Google Gemini | 60 req/min | Pay-as-you-go |
-| Yahoo Finance API | Limited | ~$10/month |
 | Apify | 5 actors/month | ~$49/month |
 | Supabase | 500MB storage | ~$25/month |
 
