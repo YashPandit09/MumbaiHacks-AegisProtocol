@@ -19,6 +19,7 @@ from backend.services.dashboard_loader import (
     get_dashboard_claims_rotating,
 )
 from backend.agents.research_agent import ResearchAgent
+from backend.services.llm_client import LLMError
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
@@ -57,6 +58,7 @@ async def get_dashboard_claims(fresh: bool = False):
                 "verdict": item.get("label", "False"),
                 "explanation": "Click 'Show Evidence' for AI-generated explanation.",
                 "evidence_url": "",
+                "source": "WELFake dataset (sample)",
             }
             for item in claims
         ]
@@ -126,10 +128,18 @@ async def explain_claim(request: Dict):
         return {
             "explanation": result.get("explanation", "Explanation unavailable."),
             "evidence_url": result.get("evidence_url", ""),
+            "evidence": result.get("evidence", []),
+            "grounded": bool(result.get("grounded", False)),
+            "sources_count": int(result.get("sources_count", 0)),
         }
+    except LLMError:
+        raise
     except Exception as e:
         logger.error(f"[API] Error generating explanation: {str(e)}")
         return {
             "explanation": "Unable to generate explanation right now.",
             "evidence_url": "",
+            "evidence": [],
+            "grounded": False,
+            "sources_count": 0,
         }

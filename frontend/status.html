@@ -71,160 +71,203 @@
       checkStatus(claimId);
     });
 
+    function safeHref(rawUrl) {
+      try {
+        const parsed = new URL(String(rawUrl || ''), window.location.origin);
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+          return parsed.href;
+        }
+      } catch (_) {}
+      return '';
+    }
+
     async function checkStatus(claimId) {
       try {
         statusCard.style.display = 'block';
-        statusContent.innerHTML = '<p><em>Loading claim status...</em></p>';
+        statusContent.replaceChildren();
+        const loadingP = document.createElement('p');
+        const loadingEm = document.createElement('em');
+        loadingEm.textContent = 'Loading claim status...';
+        loadingP.appendChild(loadingEm);
+        statusContent.appendChild(loadingP);
 
-        const res = await fetch(`${API_BASE}/claims/${claimId}`);
+        const res = await fetch(`${API_BASE}/claims/${encodeURIComponent(claimId)}`);
 
         if (!res.ok) {
           throw new Error(`Claim not found (${res.status})`);
         }
 
         const data = await res.json();
+        statusContent.replaceChildren();
 
-        // Build the status display
-        let html = `
-          <h3>Claim Details</h3>
-          <div class="claim-text" style="margin-left: 0; margin-bottom: 1.5rem; padding: 1rem; background: var(--bg-tertiary); border-radius: var(--radius-md);">
-            ${data.claim_text || data.normalized_text}
-          </div>
+        const heading = document.createElement('h3');
+        heading.textContent = 'Claim Details';
+        statusContent.appendChild(heading);
 
-          <!-- Processing Timeline -->
-          <div class="timeline-container">
-            <h4 style="margin-bottom: 1rem; color: var(--text-primary);">Processing Timeline</h4>
-            <div class="timeline">
-              <div class="timeline-item ${data.created_at ? 'completed' : 'pending'}">
-                <div class="timeline-marker">${data.created_at ? '✓' : ''}</div>
-                <div class="timeline-content">
-                  <div class="timeline-title">Claim Submitted</div>
-                  <div class="timeline-description">Your claim has been received and entered into our system</div>
-                  ${data.created_at ? `<div class="timeline-time">${new Date(data.created_at).toLocaleString()}</div>` : ''}
-                </div>
-              </div>
-              
-              <div class="timeline-item ${data.normalized_text ? 'completed' : (data.status === 'pending' ? 'active' : 'pending')}">
-                <div class="timeline-marker">${data.normalized_text ? '✓' : (data.status === 'pending' ? '⟳' : '')}</div>
-                <div class="timeline-content">
-                  <div class="timeline-title">Normalization Complete</div>
-                  <div class="timeline-description">Text normalized and duplicate detection completed</div>
-                </div>
-              </div>
-              
-              <div class="timeline-item ${data.evidence && data.evidence.length > 0 ? 'completed' : (data.status === 'pending' ? 'active' : 'pending')}">
-                <div class="timeline-marker">${data.evidence && data.evidence.length > 0 ? '✓' : (data.status === 'pending' ? '⟳' : '')}</div>
-                <div class="timeline-content">
-                  <div class="timeline-title">Research Phase</div>
-                  <div class="timeline-description">AI gathering supporting and refuting evidence</div>
-                </div>
-              </div>
-              
-              <div class="timeline-item ${data.verdict ? 'completed' : (data.status === 'pending' ? 'active' : 'pending')}">
-                <div class="timeline-marker">${data.verdict ? '✓' : (data.status === 'pending' ? '⟳' : '')}</div>
-                <div class="timeline-content">
-                  <div class="timeline-title">Investigation Complete</div>
-                  <div class="timeline-description">Evidence analyzed and verdict determined</div>
-                </div>
-              </div>
-              
-              <div class="timeline-item ${data.status === 'completed' ? 'completed' : (data.status === 'pending' ? 'active' : 'pending')}">
-                <div class="timeline-marker">${data.status === 'completed' ? '✓' : (data.status === 'pending' ? '⟳' : '')}</div>
-                <div class="timeline-content">
-                  <div class="timeline-title">Results Ready</div>
-                  <div class="timeline-description">Full verification report available</div>
-                  ${data.updated_at && data.status === 'completed' ? `<div class="timeline-time">${new Date(data.updated_at).toLocaleString()}</div>` : ''}
-                </div>
-              </div>
-            </div>
-          </div>
-        `;
+        const claimBox = document.createElement('div');
+        claimBox.className = 'claim-text';
+        claimBox.style.cssText = 'margin-left: 0; margin-bottom: 1.5rem; padding: 1rem; background: var(--bg-tertiary); border-radius: var(--radius-md);';
+        claimBox.textContent = data.claim_text || data.normalized_text || '';
+        statusContent.appendChild(claimBox);
 
-        // Status and Verdict
-        html += '<div class="claim-meta" style="margin-bottom: 1rem; margin-top: 2rem;">';
+        // Status, Verdict, and Grounding Badges
+        const metaDiv = document.createElement('div');
+        metaDiv.className = 'claim-meta';
+        metaDiv.style.cssText = 'margin-bottom: 1rem; margin-top: 1rem; display: flex; gap: 0.5rem; flex-wrap: wrap;';
 
-        const statusClass = data.status === 'completed' ? 'badge-true' : '';
-        html += `<span class="badge ${statusClass}">${data.status.toUpperCase()}</span>`;
+        const statusBadge = document.createElement('span');
+        statusBadge.className = `badge ${data.status === 'completed' ? 'badge-true' : ''}`;
+        statusBadge.textContent = String(data.status || 'unknown').toUpperCase();
+        metaDiv.appendChild(statusBadge);
 
         if (data.verdict) {
-          const verdictClass = data.verdict === 'True' ? 'badge-true' : 'badge-false';
-          html += `<span class="badge ${verdictClass}">${data.verdict}</span>`;
+          const verdictBadge = document.createElement('span');
+          verdictBadge.className = `badge ${data.verdict === 'True' ? 'badge-true' : 'badge-false'}`;
+          verdictBadge.textContent = data.verdict;
+          metaDiv.appendChild(verdictBadge);
         }
 
-        html += '</div>';
+        const evidenceList = Array.isArray(data.evidence) ? data.evidence : [];
+        const groundingBadge = document.createElement('span');
+        groundingBadge.className = 'badge';
+        if (data.grounded && evidenceList.length > 0) {
+          groundingBadge.textContent = `Based on ${evidenceList.length} sources`;
+          groundingBadge.style.cssText = 'background: rgba(16, 185, 129, 0.15); color: #059669;';
+        } else {
+          groundingBadge.textContent = 'Ungrounded';
+          groundingBadge.style.cssText = 'background: rgba(245, 158, 11, 0.15); color: #d97706;';
+        }
+        metaDiv.appendChild(groundingBadge);
 
-        // Confidence and Severity
+        if (data.search_provider) {
+          const providerBadge = document.createElement('span');
+          providerBadge.className = 'badge';
+          providerBadge.textContent = `Search: ${data.search_provider}`;
+          metaDiv.appendChild(providerBadge);
+        }
+        statusContent.appendChild(metaDiv);
+
         if (data.confidence !== null && data.confidence !== undefined) {
-          const confidencePercent = (data.confidence * 100).toFixed(0);
-          html += `<p><strong>Confidence:</strong> ${confidencePercent}%</p>`;
+          const confP = document.createElement('p');
+          const confStrong = document.createElement('strong');
+          confStrong.textContent = 'Confidence: ';
+          confP.appendChild(confStrong);
+          confP.appendChild(document.createTextNode(`${(Number(data.confidence) * 100).toFixed(0)}%`));
+          statusContent.appendChild(confP);
         }
 
         if (data.severity) {
-          html += `<p><strong>Severity:</strong> ${data.severity}</p>`;
+          const sevP = document.createElement('p');
+          const sevStrong = document.createElement('strong');
+          sevStrong.textContent = 'Severity: ';
+          sevP.appendChild(sevStrong);
+          sevP.appendChild(document.createTextNode(String(data.severity)));
+          statusContent.appendChild(sevP);
         }
 
-        // Reasoning
+        if (data.error_message) {
+          const errDiv = document.createElement('div');
+          errDiv.className = 'debug-banner error';
+          errDiv.textContent = data.error_message;
+          statusContent.appendChild(errDiv);
+        }
+
         if (data.reasoning) {
-          html += `
-            <div style="margin-top: 1.5rem;">
-              <h4 style="margin-bottom: 0.5rem;">Reasoning</h4>
-              <p style="line-height: 1.7; color: var(--text-secondary);">${data.reasoning}</p>
-            </div>
-          `;
+          const reasonWrap = document.createElement('div');
+          reasonWrap.style.marginTop = '1.5rem';
+          const reasonH = document.createElement('h4');
+          reasonH.style.marginBottom = '0.5rem';
+          reasonH.textContent = 'Reasoning';
+          const reasonP = document.createElement('p');
+          reasonP.style.cssText = 'line-height: 1.7; color: var(--text-secondary);';
+          reasonP.textContent = data.reasoning;
+          reasonWrap.appendChild(reasonH);
+          reasonWrap.appendChild(reasonP);
+          statusContent.appendChild(reasonWrap);
         }
 
-        // Evidence
-        if (data.evidence && data.evidence.length > 0) {
-          html += `
-            <div style="margin-top: 1.5rem;">
-              <h4 style="margin-bottom: 0.75rem;">Evidence (${data.evidence.length} items)</h4>
-              <div style="display: grid; gap: 1rem;">
-          `;
+        if (evidenceList.length > 0) {
+          const evWrap = document.createElement('div');
+          evWrap.style.marginTop = '1.5rem';
+          const evH = document.createElement('h4');
+          evH.style.marginBottom = '0.75rem';
+          evH.textContent = `Evidence (${evidenceList.length} items)`;
+          evWrap.appendChild(evH);
 
-          data.evidence.forEach((ev, i) => {
-            html += `
-              <div style="padding: 1rem; background: var(--bg-tertiary); border-radius: var(--radius-md); border-left: 3px solid var(--primary);">
-                <p style="margin: 0; color: var(--text-primary); font-weight: 500;">${ev.summary || ev.text || 'Evidence item ' + (i + 1)}</p>
-                ${ev.source ? `<p style="margin: 0.5rem 0 0 0; font-size: 0.875rem; color: var(--text-secondary);">Source: ${ev.source}</p>` : ''}
-                ${ev.url ? `<p style="margin: 0.5rem 0 0 0;"><a href="${ev.url}" target="_blank" class="source-link">View Source →</a></p>` : ''}
-              </div>
-            `;
+          const evGrid = document.createElement('div');
+          evGrid.style.cssText = 'display: grid; gap: 1rem;';
+
+          evidenceList.forEach((ev, i) => {
+            const cardDiv = document.createElement('div');
+            cardDiv.style.cssText = 'padding: 1rem; background: var(--bg-tertiary); border-radius: var(--radius-md); border-left: 3px solid var(--primary);';
+
+            if (ev.stance) {
+              const stanceSpan = document.createElement('span');
+              stanceSpan.className = 'badge';
+              stanceSpan.style.marginBottom = '0.5rem';
+              stanceSpan.textContent = String(ev.stance).toUpperCase();
+              cardDiv.appendChild(stanceSpan);
+            }
+
+            const sumP = document.createElement('p');
+            sumP.style.cssText = 'margin: 0.25rem 0 0 0; color: var(--text-primary); font-weight: 500;';
+            sumP.textContent = ev.summary || ev.text || `Evidence item ${i + 1}`;
+            cardDiv.appendChild(sumP);
+
+            const href = safeHref(ev.source_url || ev.url);
+            if (href) {
+              const linkP = document.createElement('p');
+              linkP.style.cssText = 'margin: 0.5rem 0 0 0;';
+              const a = document.createElement('a');
+              a.href = href;
+              a.target = '_blank';
+              a.rel = 'noopener noreferrer';
+              a.className = 'source-link';
+              a.textContent = ev.title || ev.domain || href;
+              linkP.appendChild(a);
+              cardDiv.appendChild(linkP);
+            }
+
+            evGrid.appendChild(cardDiv);
           });
 
-          html += '</div></div>';
+          evWrap.appendChild(evGrid);
+          statusContent.appendChild(evWrap);
         }
 
-        // Timestamps
         if (data.created_at || data.updated_at) {
-          html += '<div style="margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid var(--border); font-size: 0.875rem; color: var(--text-muted);">';
+          const tsDiv = document.createElement('div');
+          tsDiv.style.cssText = 'margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid var(--border); font-size: 0.875rem; color: var(--text-muted);';
           if (data.created_at) {
-            html += `<p style="margin: 0;">Created: ${new Date(data.created_at).toLocaleString()}</p>`;
+            const cP = document.createElement('p');
+            cP.style.margin = '0';
+            cP.textContent = `Created: ${new Date(data.created_at).toLocaleString()}`;
+            tsDiv.appendChild(cP);
           }
           if (data.updated_at) {
-            html += `<p style="margin: 0.25rem 0 0 0;">Last Updated: ${new Date(data.updated_at).toLocaleString()}</p>`;
+            const uP = document.createElement('p');
+            uP.style.margin = '0.25rem 0 0 0';
+            uP.textContent = `Last Updated: ${new Date(data.updated_at).toLocaleString()}`;
+            tsDiv.appendChild(uP);
           }
-          html += '</div>';
+          statusContent.appendChild(tsDiv);
         }
 
-        // Auto-refresh for pending claims
-        if (data.status === 'pending') {
-          html += `
-            <div class="debug-banner info" style="margin-top: 1rem;">
-              ⏳ This claim is still being processed. The page will auto-refresh in 5 seconds...
-            </div>
-          `;
+        if (data.status === 'pending' || data.status === 'in_progress') {
+          const pendDiv = document.createElement('div');
+          pendDiv.className = 'debug-banner info';
+          pendDiv.style.marginTop = '1rem';
+          pendDiv.textContent = 'This claim is still being processed. The page will auto-refresh in 5 seconds...';
+          statusContent.appendChild(pendDiv);
           setTimeout(() => checkStatus(claimId), 5000);
         }
-
-        statusContent.innerHTML = html;
-
       } catch (err) {
         statusCard.style.display = 'block';
-        statusContent.innerHTML = `
-          <div class="debug-banner error">
-            ❌ ${err.message || 'Error loading claim status. Please check the claim ID and try again.'}
-          </div>
-        `;
+        statusContent.replaceChildren();
+        const errDiv = document.createElement('div');
+        errDiv.className = 'debug-banner error';
+        errDiv.textContent = err.message || 'Error loading claim status. Please check the claim ID and try again.';
+        statusContent.appendChild(errDiv);
       }
     }
   </script>

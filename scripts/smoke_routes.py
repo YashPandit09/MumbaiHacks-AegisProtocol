@@ -137,12 +137,15 @@ def check_route_table() -> list[str]:
 
 
 def check_5xx(results: list[tuple], label: str) -> list[str]:
-    """Return error messages for unhandled 5xx results (excluding expected 503s)."""
+    """Return error messages for unhandled 5xx results (excluding expected 503s, and 502/504 in dummy-key config)."""
     errors = []
+    allowed_5xx = {503}
+    if label == "config-3-dummy-keys":
+        allowed_5xx.update({502, 504})
     for method, path, status, body in results:
         if status == "EXCEPTION":
             errors.append(f"[{label}] {method} {path} raised exception: {body}")
-        elif isinstance(status, int) and status >= 500 and status != 503:
+        elif isinstance(status, int) and status >= 500 and status not in allowed_5xx:
             errors.append(f"[{label}] {method} {path} returned {status}: {body[:200]}")
     return errors
 
@@ -235,7 +238,7 @@ if errors:
         print(f"  - {{e}}")
     sys.exit(1)
 else:
-    print("ALL CHECKS PASSED for {{config_name}}")
+    print("ALL CHECKS PASSED for {config_name}")
     sys.exit(0)
 '''
 

@@ -18,6 +18,7 @@ from fastapi.responses import JSONResponse
 
 from backend.config import get_settings
 from backend.log_redaction import install_redaction
+from backend.services.llm_client import LLMError
 
 settings = get_settings()
 
@@ -66,6 +67,15 @@ app.include_router(dashboard_router.router)
 app.include_router(war_room_router.router)
 app.include_router(agents_router.router)
 app.include_router(health_router.router)
+
+
+@app.exception_handler(LLMError)
+async def llm_error_handler(request: Request, exc: LLMError):
+    """Map typed LLM errors (503/429/504/502) to structured HTTP responses."""
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": {"error": exc.message, "code": exc.error_code}},
+    )
 
 
 # ---------------------------------------------------------------------------

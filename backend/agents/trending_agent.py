@@ -7,13 +7,12 @@ Phase 1 Trending Agent ingestion logic:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote_plus
 
 import feedparser
-import requests
-from bs4 import BeautifulSoup
 from apify_client import ApifyClient
 
 from backend.config import get_settings
@@ -27,7 +26,7 @@ class TrendingAgent:
     """Fetches raw data for Bollywood assets from Apify and Google News."""
 
     def __init__(self, client: Optional[ApifyClient] = None) -> None:
-        token = settings.APIFY_TOKEN or None
+        token = settings.APIFY_TOKEN.get_secret_value() if settings.has_apify else None
         if client:
             self.client = client
         elif token:
@@ -187,12 +186,15 @@ class TrendingAgent:
             # We will return a "Pending" status or mock if we can't reach it.
             # But let's try a generic request.
             
-            return {
-                "source": "Sacnilk",
-                "status": "Scraper implemented (requires precise URL logic)",
-                "net_india": "N/A",
-                "gross_worldwide": "N/A"
-            }
+            if settings.DEMO_MODE:
+                return {
+                    "source": "Sacnilk",
+                    "status": "demo",
+                    "net_india": "N/A",
+                    "gross_worldwide": "N/A",
+                    "demo": True,
+                }
+            return {}
             
         except Exception as e:
             logger.error(f"Box Office scrape failed: {e}")
@@ -236,95 +238,46 @@ class TrendingAgent:
     # ------------------------------------------------------------------ #
     # Public API
     # ------------------------------------------------------------------ #
-    def scan(self, asset_name: str, identifiers: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        """
-        Run ingestion for the given Bollywood asset.
-
-        Args:
-            asset_name: Display name for the star/movie.
-            identifiers: Optional dict with keys such as instagram_url, hashtag, box_office.
-
-        Returns:
-            Raw aggregated data ready for later enrichment phases.
-        """
+    async def scan_async(
+        self, asset_name: str, identifiers: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
+        """Async version of scan using `intelligence.analyze_sentiment_async`."""
         identifiers = identifiers or {}
         instagram_url = identifiers.get("instagram_url") or identifiers.get("instagram")
         hashtag = identifiers.get("hashtag")
         check_box_office = identifiers.get("box_office", False)
 
-        # 1. Fetch raw data
-        paparazzi_items = self.fetch_paparazzi(instagram_url) if instagram_url else []
-        news_items = self.fetch_news(asset_name)
-        
-        box_office_data = {}
-        if check_box_office:
-            box_office_data = self.fetch_box_office(asset_name)
-            
-        fan_war_tweets = []
-        if hashtag:
-            fan_war_tweets = self.fetch_fan_wars(hashtag)
+        paparazzi_items = (
+            await asyncio.to_thread(self.fetch_paparazzi, instagram_url)
+            if instagram_url
+            else []
+        )
+        news_items = await asyncio.to_thread(self.fetch_news, asset_name)
+        box_office_data = self.fetch_box_office(asset_name) if check_box_office else {}
+        fan_war_tweets = (
+            await asyncio.to_thread(self.fetch_fan_wars, hashtag)
+            if hashtag
+            else []
+        )
 
-        # 2. Prepare text for analysis
-        # We'll analyze news titles, paparazzi captions, and fan war tweets
-        analysis_queue = []
-        
-        # Add news titles
+        analysis_queue: List[str] = []
         for item in news_items:
-            analysis_queue.append(item.get("title", ""))
-            
-        # Add paparazzi captions
+            analysis_queue.append(item.get("title", "") or "")
         for item in paparazzi_items:
             analysis_queue.append(item.get("caption", "") or "No caption")
-            
-        # Add fan war tweets
         for item in fan_war_tweets:
             analysis_queue.append(item.get("text", "") or "No text")
 
-        # 3. Run sentiment analysis via LLM
         if analysis_queue:
-            from backend.services.intelligence import analyze_sentiment
-            logger.info(f"Analyzing sentiment for {len(analysis_queue)} items...")
-            try:
-                results = analyze_sentiment(analysis_queue)
-            except Exception as e:
-                logger.error(f"Sentiment analysis failed: {e}")
-                results = []
+            from backend.services.intelligence import analyze_sentiment_async
 
-            # 4. Merge results back
-            current_idx = 0
-
-            # News
-            for item in news_items:
-                if current_idx < len(results):
-                    result_item = results[current_idx]
-                    if isinstance(result_item, dict):
-                        try:
-                            item.update(result_item)
-                        except Exception as e:
-                            logger.warning(f"Failed to update news item with sentiment result: {e}")
-                    current_idx += 1
-
-            # Paparazzi
-            for item in paparazzi_items:
-                if current_idx < len(results):
-                    result_item = results[current_idx]
-                    if isinstance(result_item, dict):
-                        try:
-                            item.update(result_item)
-                        except Exception as e:
-                            logger.warning(f"Failed to update paparazzi item with sentiment result: {e}")
-                    current_idx += 1
-
-            # Fan Wars
-            for item in fan_war_tweets:
-                if current_idx < len(results):
-                    result_item = results[current_idx]
-                    if isinstance(result_item, dict):
-                        try:
-                            item.update(result_item)
-                        except Exception as e:
-                            logger.warning(f"Failed to update fan war item with sentiment result: {e}")
-                    current_idx += 1
+            results = await analyze_sentiment_async(analysis_queue)
+            idx = 0
+            for group in (news_items, paparazzi_items, fan_war_tweets):
+                for item in group:
+                    if idx < len(results) and isinstance(results[idx], dict):
+                        item.update(results[idx])
+                    idx += 1
 
         return {
             "asset_name": asset_name,
@@ -333,12 +286,55 @@ class TrendingAgent:
                 "paparazzi": paparazzi_items,
                 "news": news_items,
                 "box_office": box_office_data,
-                "fan_wars": fan_war_tweets
+                "fan_wars": fan_war_tweets,
             },
             "counts": {
                 "paparazzi": len(paparazzi_items),
                 "news": len(news_items),
-                "fan_wars": len(fan_war_tweets)
+                "fan_wars": len(fan_war_tweets),
             },
         }
+
+    def scan(self, asset_name: str, identifiers: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Synchronous scan wrapper (safe outside an active event loop)."""
+        return asyncio.run(self.scan_async(asset_name, identifiers))
+
+    async def process_task_async(self, task: Dict[str, Any]) -> Dict[str, Any]:
+        """Coordinator handoff entry point (A2): hunts news/sentiment for a target ticker."""
+        target = str(task.get("target_ticker") or task.get("asset_name") or "").strip()
+        if not target:
+            return {"status": "failed", "error": "Missing target_ticker or asset_name"}
+
+        query_name = target.replace(".NS", "").replace(".BO", "")
+        scan_result = await self.scan_async(query_name, task.get("identifiers"))
+        sources = scan_result.get("sources", {})
+        articles = list(sources.get("news", []))
+
+        negative_scores = [
+            abs(int(a.get("sentiment_score", 0)))
+            for a in articles
+            if int(a.get("sentiment_score", 0)) < 0
+        ]
+        threats = [a for a in articles if a.get("is_threat")]
+        panic_score = (
+            min(100, int(sum(negative_scores) / max(1, len(negative_scores))))
+            if negative_scores
+            else 0
+        )
+        smoking_gun_found = bool(threats or panic_score >= 60)
+
+        return {
+            "status": "completed",
+            "mode": task.get("mode", "hunt"),
+            "target_ticker": target,
+            "articles_analyzed": len(articles),
+            "panic_score": panic_score,
+            "smoking_gun_found": smoking_gun_found,
+            "articles": articles,
+            "sources": sources,
+        }
+
+    def process_task(self, task: Dict[str, Any]) -> Dict[str, Any]:
+        """Synchronous Coordinator handoff wrapper."""
+        return asyncio.run(self.process_task_async(task))
 

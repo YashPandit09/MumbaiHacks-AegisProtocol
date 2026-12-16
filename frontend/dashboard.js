@@ -151,6 +151,16 @@ function buildCard(item) {
   badge.textContent = isTrue ? "True" : "False";
   badgeContainer.appendChild(badge);
 
+  if (item.source) {
+    const sourceTag = document.createElement("span");
+    sourceTag.className = "badge";
+    sourceTag.style.marginLeft = "0.5rem";
+    sourceTag.style.background = "rgba(148, 163, 184, 0.2)";
+    sourceTag.style.color = "#64748b";
+    sourceTag.textContent = item.source;
+    badgeContainer.appendChild(sourceTag);
+  }
+
   const summary = document.createElement("p");
   summary.className = "claim-summary";
   summary.textContent = item.explanation || "";
@@ -164,21 +174,36 @@ function buildCard(item) {
 
   const evidenceContent = document.createElement("div");
   evidenceContent.className = "evidence-content";
-  evidenceContent.innerHTML = `<p style="color: #64748b;">Loading AI explanation...</p>`;
+  const initialMsg = document.createElement("p");
+  initialMsg.style.color = "#64748b";
+  initialMsg.textContent = "Loading AI explanation...";
+  evidenceContent.appendChild(initialMsg);
 
   evidence.appendChild(evidenceContent);
+
+  function safeHref(rawUrl) {
+    try {
+      const parsed = new URL(String(rawUrl || ""), window.location.origin);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        return parsed.href;
+      }
+    } catch (_) {}
+    return "";
+  }
 
   btn.addEventListener("click", async () => {
     const isExpanded = card.classList.contains("expanded");
 
     if (!isExpanded) {
-      // Expand and fetch explanation
       card.classList.add("expanded");
       btn.textContent = "Hide Evidence";
 
-      // Fetch AI explanation
       try {
-        evidenceContent.innerHTML = `<p style="color: #64748b;">🤖 Generating AI explanation...</p>`;
+        evidenceContent.replaceChildren();
+        const loadingP = document.createElement("p");
+        loadingP.style.color = "#64748b";
+        loadingP.textContent = "Generating AI explanation...";
+        evidenceContent.appendChild(loadingP);
 
         const response = await fetch(`${API_BASE}/explain-claim`, {
           method: "POST",
@@ -190,37 +215,94 @@ function buildCard(item) {
         });
 
         const data = await response.json();
+        if (!response.ok) {
+          throw new Error((data && data.detail && data.detail.error) || `HTTP ${response.status}`);
+        }
 
-        const isTrue = String(item.verdict).toLowerCase() === "true";
-        const badgeClass = isTrue ? "badge-true" : "badge-false";
-        const badgeText = isTrue ? "True" : "False";
+        evidenceContent.replaceChildren();
 
-        const source = data.evidence_url
-          ? '<a href="' + (data.evidence_url || '#') + '" target="_blank" rel="noopener noreferrer">Source</a>'
-          : '<span style="color:#94a3b8">No link available</span>';
-        evidenceContent.innerHTML = `
-          <div class="evidence-block">
-            <span class="badge ${badgeClass}">${badgeText}</span>
-          </div>
-          <div class="evidence-block">
-            <h4>AI Analysis:</h4>
-            <p>${data.explanation || "Unable to generate explanation."}</p>
-          </div>
-          <div class="evidence-block">
-            <h4>Evidence Link:</h4>
-            <p>${source}</p>
-          </div>
-        `;
+        // Verdict + Grounding badges
+        const badgeBlock = document.createElement("div");
+        badgeBlock.className = "evidence-block";
+
+        const verdictBadge = document.createElement("span");
+        verdictBadge.className = `badge ${isTrue ? "badge-true" : "badge-false"}`;
+        verdictBadge.textContent = isTrue ? "True" : "False";
+        badgeBlock.appendChild(verdictBadge);
+
+        const links = Array.isArray(data.evidence) ? data.evidence.slice() : [];
+        if (links.length === 0 && data.evidence_url) {
+          links.push({ source_url: data.evidence_url, title: data.evidence_url });
+        }
+        const sourceCount = typeof data.sources_count === "number" ? data.sources_count : links.length;
+        const groundingBadge = document.createElement("span");
+        groundingBadge.className = "badge";
+        groundingBadge.style.marginLeft = "0.5rem";
+        if (data.grounded && sourceCount > 0) {
+          groundingBadge.textContent = `Based on ${sourceCount} sources`;
+          groundingBadge.style.background = "rgba(16, 185, 129, 0.15)";
+          groundingBadge.style.color = "#059669";
+        } else {
+          groundingBadge.textContent = "Ungrounded";
+          groundingBadge.style.background = "rgba(245, 158, 11, 0.15)";
+          groundingBadge.style.color = "#d97706";
+        }
+        badgeBlock.appendChild(groundingBadge);
+        evidenceContent.appendChild(badgeBlock);
+
+        // AI Analysis block (textContent only)
+        const analysisBlock = document.createElement("div");
+        analysisBlock.className = "evidence-block";
+        const analysisTitle = document.createElement("h4");
+        analysisTitle.textContent = "AI Analysis:";
+        const analysisText = document.createElement("p");
+        analysisText.textContent = data.explanation || "Unable to generate explanation.";
+        analysisBlock.appendChild(analysisTitle);
+        analysisBlock.appendChild(analysisText);
+        evidenceContent.appendChild(analysisBlock);
+
+        // Evidence Links block (every item as <a target="_blank" rel="noopener noreferrer">)
+        const linksBlock = document.createElement("div");
+        linksBlock.className = "evidence-block";
+        const linksTitle = document.createElement("h4");
+        linksTitle.textContent = "Evidence Links:";
+        linksBlock.appendChild(linksTitle);
+
+        const validLinks = links.filter((ev) => safeHref(ev.source_url || ev.url));
+        if (validLinks.length > 0) {
+          const ul = document.createElement("ul");
+          ul.style.paddingLeft = "1.25rem";
+          ul.style.margin = "0.5rem 0";
+          validLinks.forEach((ev) => {
+            const li = document.createElement("li");
+            const a = document.createElement("a");
+            a.href = safeHref(ev.source_url || ev.url);
+            a.target = "_blank";
+            a.rel = "noopener noreferrer";
+            a.textContent = ev.title || ev.domain || ev.source_url || ev.url;
+            li.appendChild(a);
+            ul.appendChild(li);
+          });
+          linksBlock.appendChild(ul);
+        } else {
+          const noLink = document.createElement("span");
+          noLink.style.color = "#94a3b8";
+          noLink.textContent = "No link available";
+          linksBlock.appendChild(noLink);
+        }
+        evidenceContent.appendChild(linksBlock);
         card.dataset.loaded = "1";
       } catch (error) {
-        evidenceContent.innerHTML = `
-          <div class="evidence-block">
-            <p style="color: #ef4444;">⚠️ Failed to load AI explanation. Please try again.</p>
-          </div>
-        `;
+        evidenceContent.replaceChildren();
+        const errBlock = document.createElement("div");
+        errBlock.className = "evidence-block";
+        const errP = document.createElement("p");
+        errP.style.color = "#ef4444";
+        errP.textContent = `Failed to load AI explanation: ${error.message || "Please try again."}`;
+        errBlock.appendChild(errP);
+        evidenceContent.appendChild(errBlock);
       }
     } else {
-      // Collapse
       card.classList.remove("expanded");
       btn.textContent = "Show Evidence";
     }

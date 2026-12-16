@@ -18,9 +18,10 @@ from pydantic import BaseModel
 from backend.config import get_settings
 from backend.agents.scout_agent import ScoutAgent, MarketDataUnavailable
 from backend.agents.trending_agent import TrendingAgent
-from backend.agents.personal_agent import process_personal_watch
+from backend.agents.personal_agent import process_personal_watch_async
 from backend.services.alerts import check_critical_threats
-from backend.services.intelligence import generate_defense
+from backend.services.intelligence import generate_defense_async
+from backend.services.llm_client import LLMError
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
@@ -71,7 +72,7 @@ async def trending_scan(request: TrendingScanRequest):
 
     try:
         agent = TrendingAgent()
-        result = agent.scan(request.asset_name, request.identifiers)
+        result = await agent.scan_async(request.asset_name, request.identifiers)
 
         # Check for critical threats
         try:
@@ -82,6 +83,8 @@ async def trending_scan(request: TrendingScanRequest):
         result["alerts"] = alerts
 
         return result
+    except LLMError:
+        raise
     except Exception as e:
         logger.error(f"[API] Trending scan failed: {e}")
         raise HTTPException(status_code=500, detail=f"Trending scan failed: {str(e)}")
@@ -213,10 +216,14 @@ async def analyze_stock_live(request: ScoutAnalyzeRequest):
 
         logger.info(f"[DEBUG] Ticker: {request.ticker} -> Company: {company_name}")
 
-        # Fetch news - use scan mode for general news
+        # Fetch news - use scan mode for general news (tolerate missing LLM key on Scout)
         logger.info(f"Fetching general news for {company_name}")
-
-        company_news_result = trending.scan(company_name, {})
+        try:
+            company_news_result = await trending.scan_async(company_name, {})
+        except LLMError:
+            company_news_result = {
+                "sources": {"news": trending.fetch_news(company_name)}
+            }
         logger.info(f"[DEBUG] Trending Agent returned: {company_news_result}")
 
         ceo_news = []
@@ -289,7 +296,7 @@ async def personal_watch_scan(request: PersonalScanRequest):
             "phone_number": request.phone_number,
         }
 
-        results = process_personal_watch(vip_profile)
+        results = await process_personal_watch_async(vip_profile)
 
         logger.info(
             f"[API] Scan complete: {results.get('total_mentions', 0)} mentions, "
@@ -297,6 +304,8 @@ async def personal_watch_scan(request: PersonalScanRequest):
         )
         return results
 
+    except LLMError:
+        raise
     except Exception as e:
         logger.error(f"[API] Personal Watch scan failed: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Scan failed: {str(e)}")
@@ -304,7 +313,7 @@ async def personal_watch_scan(request: PersonalScanRequest):
 
 @router.post("/defense/generate")
 async def generate_defense_endpoint(request: DefenseRequest):
-    """Generate a PR defense statement using Gemini."""
+    """Generate a PR defense statement using the configured LLM."""
     logger.info(f"[API] POST /defense/generate")
 
     # Fail safely if LLM is not configured and we are not in demo mode
@@ -318,8 +327,10 @@ async def generate_defense_endpoint(request: DefenseRequest):
         )
 
     try:
-        statement = generate_defense(request.rumor_text)
+        statement = await generate_defense_async(request.rumor_text)
         return {"defense_statement": statement}
+    except LLMError:
+        raise
     except Exception as e:
         logger.error(f"[API] Defense generation failed: {e}")
         raise HTTPException(status_code=500, detail=f"Defense generation failed: {str(e)}")

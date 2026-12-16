@@ -56,12 +56,18 @@ def print_table(settings) -> int:
             ("LLM_API_KEY", status, "—", "LLM (required unless DEMO_MODE)")
         )
 
-    # LLM model
-    rows.append(("LLM_MODEL", "set", settings.LLM_MODEL, "LLM model"))
+    # LLM model & settings
+    rows.append(("LLM_MODEL", "set", settings.LLM_MODEL, "LLM primary model"))
     rows.append(("LLM_FALLBACK_MODEL", "set", settings.LLM_FALLBACK_MODEL, "LLM fallback model"))
+    rows.append(("LLM_JSON_MODE", "set", settings.LLM_JSON_MODE, "Structured output mode"))
+    rows.append(("LLM_REASONING_EFFORT", "set", settings.LLM_REASONING_EFFORT, "Reasoning effort"))
+    rows.append(("LLM_TIMEOUT_SECONDS", "set", str(settings.LLM_TIMEOUT_SECONDS), "LLM request timeout"))
+    rows.append(("LLM_MAX_RETRIES", "set", str(settings.LLM_MAX_RETRIES), "LLM max retries"))
+    rows.append(("MAX_CLAIM_CHARS", "set", str(settings.MAX_CLAIM_CHARS), "Max claim length"))
 
     # Search provider
     rows.append(("SEARCH_PROVIDER", "set", settings.effective_search_provider, "Search provider"))
+    rows.append(("SEARCH_MAX_RESULTS", "set", str(settings.SEARCH_MAX_RESULTS), "Max search results"))
 
     # Tavily (optional)
     if settings.has_tavily:
@@ -127,81 +133,21 @@ def print_table(settings) -> int:
         print(f"{var:<{widths[0]}} | {status:<{widths[1]}} | {detail}  [{note}]")
     print()
 
-    # Count required missing
-    required_missing = 0
-    for var, status, _, _ in rows:
-        if status == "missing" and "demo mode ok" not in status:
-            required_missing += 1
+    # Count required missing (only LLM_API_KEY unless DEMO_MODE)
+    required_missing = 0 if (settings.has_llm or settings.DEMO_MODE) else 1
 
     return required_missing
 
 
 def live_check(settings) -> list:
-    """Perform one cheap real call per configured provider.
+    """Perform one cheap real call per configured provider via check_llm + yfinance.
 
     Returns list of (provider, status, latency_ms, reason).
     """
-    results = []
+    import asyncio
+    from scripts.check_llm import run_live_diagnostics
 
-    # LLM: chat completions via OpenAI-compatible API
-    if settings.has_llm:
-        try:
-            import requests
-
-            url = f"{settings.LLM_BASE_URL.rstrip('/')}/chat/completions"
-            headers = {
-                "Authorization": f"Bearer {settings.LLM_API_KEY.get_secret_value()}",
-                "Content-Type": "application/json",
-            }
-            payload = {
-                "model": settings.LLM_MODEL,
-                "messages": [{"role": "user", "content": "Say 'ok'"}],
-                "max_tokens": 5,
-            }
-            start = time.time()
-            r = requests.post(url, headers=headers, json=payload, timeout=15)
-            latency = int((time.time() - start) * 1000)
-            if r.status_code == 200:
-                results.append(("LLM (chat/completions)", "OK", latency, "chat completed"))
-            else:
-                results.append(("LLM (chat/completions)", "FAIL", latency, f"HTTP {r.status_code}"))
-        except Exception as e:
-            latency = 0
-            reason = str(e)[:80]
-            if "401" in reason or "403" in reason:
-                reason = "401/403 invalid key"
-            elif "429" in reason:
-                reason = "429 rate limited"
-            elif "network" in reason.lower() or "connection" in reason.lower():
-                reason = "network error"
-            results.append(("LLM (chat/completions)", "FAIL", latency, reason))
-    else:
-        results.append(("LLM (chat/completions)", "SKIP", 0, "not configured"))
-
-    # Tavily: tiny search (only if key present)
-    if settings.has_tavily:
-        try:
-            import requests
-
-            start = time.time()
-            r = requests.post(
-                "https://api.tavily.com/search",
-                json={
-                    "api_key": settings.TAVILY_API_KEY.get_secret_value(),
-                    "query": "test",
-                    "max_results": 1,
-                },
-                timeout=10,
-            )
-            latency = int((time.time() - start) * 1000)
-            if r.status_code == 200:
-                results.append(("Tavily (search)", "OK", latency, "search returned"))
-            else:
-                results.append(("Tavily (search)", "FAIL", latency, f"HTTP {r.status_code}"))
-        except Exception as e:
-            results.append(("Tavily (search)", "FAIL", 0, str(e)[:80]))
-    else:
-        results.append(("Tavily (search)", "SKIP", 0, "not configured"))
+    results, _ = asyncio.run(run_live_diagnostics())
 
     # yfinance: quote for AAPL
     try:
