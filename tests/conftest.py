@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import os
 import socket
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional
 
 import pytest
 
+from backend.config import Settings, _is_placeholder, get_settings
 from backend.services.search_client import SearchProvider, SearchResult, dedupe_and_normalize_results
 
 
@@ -40,6 +42,88 @@ def _block_external_network(monkeypatch):
 
     monkeypatch.setattr(socket.socket, "connect", _guarded_connect)
     monkeypatch.setattr(socket, "create_connection", _guarded_create_connection)
+
+
+# ---------------------------------------------------------------------------
+# Hermetic test environment: never read the developer's .env in tests
+# ---------------------------------------------------------------------------
+
+_SENSITIVE_ENV_VARS = [
+    "LLM_API_KEY",
+    "TAVILY_API_KEY",
+    "APIFY_TOKEN",
+    "TWILIO_ACCOUNT_SID",
+    "TWILIO_AUTH_TOKEN",
+    "TWILIO_PHONE_NUMBER",
+    "SUPABASE_URL",
+    "SUPABASE_SERVICE_ROLE_KEY",
+    "ADMIN_API_KEY",
+]
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _hermetic_test_env():
+    """Ensure tests never read the developer's .env and never leak real secrets.
+
+    (1) Removes all provider settings env vars so .env values cannot leak in.
+    (2) Forces Settings to ignore the .env file by clearing model_config env_file.
+    (3) Clears the cached get_settings() so new Settings() calls use test values.
+    (4) Resets module-level settings/supabase in modules that cached get_settings()
+        at import time (database.py, backend/main.py).
+    """
+    orig_env = {k: os.environ.get(k) for k in _SENSITIVE_ENV_VARS}
+    for k in _SENSITIVE_ENV_VARS:
+        os.environ.pop(k, None)
+    os.environ["DEMO_MODE"] = "false"
+    os.environ["ENVIRONMENT"] = "testing"
+
+    # Force Settings to ignore .env file
+    orig_model_config = dict(Settings.model_config)
+    Settings.model_config = {
+        **orig_model_config,
+        "env_file": None,
+    }
+
+    # Clear cached get_settings()
+    get_settings.cache_clear()
+
+    # Reset module-level settings/supabase in modules that cached get_settings() at import time
+    import backend.db.database as _db_mod
+
+    _db_mod.settings = Settings(_env_file=None)
+    _db_mod.supabase = None
+
+    try:
+        import backend.main as _bm_mod
+
+        _bm_mod.settings = Settings(_env_file=None)
+    except ImportError:
+        pass
+
+    yield
+
+    # Restore original env
+    for k, v in orig_env.items():
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = v
+
+    Settings.model_config = orig_model_config
+    get_settings.cache_clear()
+
+
+def test_no_real_secrets_in_test_env():
+    """Fail if any sensitive env var is set to a non-test (non-placeholder) value during tests."""
+    from backend.config import _is_placeholder
+
+    for key in _SENSITIVE_ENV_VARS:
+        val = os.environ.get(key)
+        if val is not None:
+            assert _is_placeholder(val), (
+                f"{key} is set to a non-test value ('{val[:3]}...' len={len(val)}) "
+                f"in the test environment — tests must not use real secrets"
+            )
 
 
 # ---------------------------------------------------------------------------
