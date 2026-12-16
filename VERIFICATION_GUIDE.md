@@ -12,7 +12,7 @@ This guide provides step-by-step verification for all phases of the Aegis Enterp
 
 **What it tests:**
 - Phase 1: Scout Agent (YH Finance API, crash detection)
-- Phase 2: Trending Agent (Google News RSS, Gemini AI)
+- Phase 2: Trending Agent (Google News RSS, LLM)
 
 **Run:**
 ```bash
@@ -163,7 +163,7 @@ Battle #1 (cease_desist): Recovery +0.5% -> SUCCESS
 - Verify market hours (9:15 AM - 3:30 PM IST for Indian stocks)
 
 ### Trending Agent Fails
-- Check `GEMINI_API_KEY` in .env
+- Check `LLM_API_KEY` in .env
 - Verify internet connection for Google News RSS
 
 ### Coordinator No Crash Detection

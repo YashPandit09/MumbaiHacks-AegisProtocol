@@ -6,31 +6,34 @@ import sys
 
 print("=== API Key Diagnostics ===")
 
-print("\nGemini Keys Presence:")
-for name in ["GEMINI_API_KEY_1", "GEMINI_API_KEY_2", "GEMINI_API_KEY"]:
-    print(f"  {name}:", "present" if os.getenv(name) else "missing")
+print("\nLLM Settings Presence:")
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from backend.config import get_settings
+settings = get_settings()
+print("  LLM_API_KEY:", "present" if settings.has_llm else "missing")
+print("  LLM_BASE_URL:", settings.LLM_BASE_URL)
+print("  LLM_MODEL:", settings.LLM_MODEL)
 
-print("\nGemini Connectivity:")
-try:
-    from google import genai
-    keys = [
-        ("GEMINI_API_KEY_1", os.getenv("GEMINI_API_KEY_1")),
-        ("GEMINI_API_KEY_2", os.getenv("GEMINI_API_KEY_2")),
-        ("GEMINI_API_KEY", os.getenv("GEMINI_API_KEY")),
-    ]
-    for name, key in keys:
-        if not key:
-            print(f"  {name}: skipped (missing)")
-            continue
-        try:
-            client = genai.Client(api_key=key)
-            resp = client.models.generate_content(model="gemini-2.0-flash-lite", contents="ping")
-            txt = getattr(resp, "text", "")
-            print(f"  {name}: OK (chars={len(txt)})")
-        except Exception as e:
-            print(f"  {name}: FAIL ({e.__class__.__name__}) {e}")
-except Exception as e:
-    print("  Gemini SDK import failed:", e.__class__.__name__, e)
+print("\nLLM Connectivity:")
+if not settings.has_llm:
+    print("  LLM_API_KEY: skipped (missing)")
+else:
+    try:
+        import requests
+        r = requests.post(
+            f"{settings.LLM_BASE_URL.rstrip('/')}/chat/completions",
+            headers={"Authorization": f"Bearer {settings.LLM_API_KEY.get_secret_value()}"},
+            json={
+                "model": settings.LLM_MODEL,
+                "messages": [{"role": "user", "content": "ping"}],
+                "max_tokens": 5,
+            },
+            timeout=15,
+        )
+        print(f"  LLM_API_KEY: HTTP {r.status_code}")
+    except Exception as e:
+        print(f"  LLM_API_KEY: FAIL ({e.__class__.__name__}) {e}")
 
 print("\nSupabase Presence:")
 for name in ["SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY"]:

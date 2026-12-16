@@ -81,10 +81,11 @@ under `/api`, so route paths below include the `/api` prefix as seen by clients.
 ## Environment Variables Required
 
 ```env
-# Gemini AI
-GEMINI_API_KEY_1=your_key
-GEMINI_API_KEY_2=your_key
-GEMINI_API_KEY=your_key
+# LLM (OpenAI-compatible / Groq)
+LLM_BASE_URL=https://api.groq.com/openai/v1
+LLM_API_KEY=your_key
+LLM_MODEL=openai/gpt-oss-120b
+LLM_FALLBACK_MODEL=openai/gpt-oss-20b
 
 # Yahoo Finance
 YF_API_KEY=your_key

@@ -54,7 +54,7 @@ pip install -r requirements.txt
 ```
 
 ### 4. Initialize Database Tables (Supabase)
-Create the schema from `SUPABASE_SCHEMA.md` / `backend/setup_aegis_db.sql` in your Supabase SQL Editor (or run `python setup_database.py`).
+Create the schema from `SUPABASE_SCHEMA.md` / `backend/setup_aegis_db.sql` in your Supabase SQL Editor (or run `python scripts/setup_database.py`).
 
 ### 5. Run the Application
 ```bash
