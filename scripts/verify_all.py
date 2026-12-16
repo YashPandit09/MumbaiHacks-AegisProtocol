@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import importlib
 import json
 import os
 import re
@@ -61,10 +62,10 @@ def record(section: str, check: str, status: str, evidence: str = "", fix: str =
         }
     )
     status_color = {
-        "PASS": "\033[32m",      # green
-        "FAIL": "\033[31m",      # red
-        "WARN": "\033[33m",      # yellow
-        "EXPECTED-FAIL": "\033[35m",  # magenta
+        "PASS": "\033[32m",
+        "FAIL": "\033[31m",
+        "WARN": "\033[33m",
+        "EXPECTED-FAIL": "\033[35m",
     }.get(status, "\033[0m")
     reset = "\033[0m"
     print(f"[{status_color}{status}{reset}] {section}.{check}: {evidence}"[:200])
@@ -115,50 +116,6 @@ def mask_secret(value: Optional[str]) -> str:
     return f"{value[:3]}... (len={len(value)})"
 
 
-def run_cmd(cmd: List[str], capture: bool = True, timeout: int = 120) -> Dict[str, Any]:
-    """Run a shell command and return dict with returncode, stdout, stderr."""
-    try:
-        proc = subprocess.run(
-            cmd, capture_output=capture, text=True, timeout=timeout
-        )
-        return {
-            "returncode": proc.returncode,
-            "stdout": proc.stdout or "",
-            "stderr": proc.stderr or "",
-        }
-    except subprocess.TimeoutExpired as e:
-        return {
-            "returncode": -1,
-            "stdout": e.stdout.decode() if isinstance(e.stdout, bytes) else (e.stdout or ""),
-            "stderr": e.stderr.decode() if isinstance(e.stderr, bytes) else (e.stderr or ""),
-        }
-    except Exception as e:
-        return {"returncode": -1, "stdout": "", "stderr": str(e)}
-
-
-def run_grep(pattern: str, exclude: Optional[List[str]] = None) -> Dict[str, Any]:
-    """Run ripgrep/grep with optional exclusions."""
-    exclude_args = []
-    for ex in (exclude or []):
-        exclude_args.extend(["--glob", f"!{ex}"])
-    cmd = ["rg", "-n", pattern, str(REPO_ROOT)] + exclude_args
-    return run_cmd(cmd, capture=True)
-
-
-def _route_matches(route_path: str, test_path: str) -> bool:
-    """Check if a route path template matches a test path (handles path params like {claim_id})."""
-    route_parts = route_path.split("/")
-    test_parts = test_path.split("/")
-    if len(route_parts) != len(test_parts):
-        return False
-    for rp, tp in zip(route_parts, test_parts):
-        if rp.startswith("{") and rp.endswith("}"):
-            continue
-        if rp != tp:
-            return False
-    return True
-
-
 # ---------------------------------------------------------------------------
 # SECTION 1: REPO + ENVIRONMENT
 # ---------------------------------------------------------------------------
@@ -167,6 +124,8 @@ def section_1_repo_env(live: bool = False) -> None:
     sec = "1"
 
     # 1.1 git status, git log, branch, remote
+    import subprocess
+
     git_status = run_cmd(["git", "status", "--short"], capture=True)
     git_log = run_cmd(["git", "log", "--oneline", "-n", "25"], capture=True)
     branch = run_cmd(["git", "branch", "--show-current"], capture=True)
@@ -195,7 +154,9 @@ def section_1_repo_env(live: bool = False) -> None:
     for rf in req_files:
         req_args.extend(["-r", str(rf)])
 
-    create_venv = run_cmd([sys.executable, "-m", "venv", str(venv_verify)], capture=True, timeout=120)
+    create_venv = run_cmd(
+        [sys.executable, "-m", "venv", str(venv_verify)], capture=True, timeout=120
+    )
     pip_path = venv_verify / "Scripts" / "python.exe" if os.name == "nt" else venv_verify / "bin" / "python"
 
     if not pip_path.exists():
@@ -210,29 +171,24 @@ def section_1_repo_env(live: bool = False) -> None:
         else:
             record(sec, "1.2 venv create + pip install --require-hashes", "FAIL", f"pip install failed: {pip_install['stderr'][:300]}", "Review requirements files for hash mismatches")
 
-        # pip check
         pip_check = run_cmd([str(pip_path), "-m", "pip", "check"], capture=True)
         if pip_check["returncode"] == 0:
             record(sec, "1.2 pip check", "PASS", "No broken dependency requirements")
         else:
             record(sec, "1.2 pip check", "FAIL", pip_check["stdout"][:300] + pip_check["stderr"][:300])
 
-        # pip-audit
         pip_audit = run_cmd([str(pip_path), "-m", "pip_audit", "-r", str(REPO_ROOT / "requirements.txt")], capture=True, timeout=120)
         if pip_audit["returncode"] == 0:
             record(sec, "1.2 pip-audit", "PASS", "No known vulnerabilities in requirements.txt")
         else:
             record(sec, "1.2 pip-audit", "WARN", pip_audit["stdout"][:300] + pip_audit["stderr"][:300], "Review and upgrade vulnerable packages")
 
-        # Confirm no google-generativeai
         freeze = run_cmd([str(pip_path), "freeze"], capture=True)
         freeze_lower = freeze["stdout"].lower()
         has_ggai = "google-generativeai" in freeze_lower
         has_supabase = "supabase" in freeze_lower
         record(sec, "1.2 No google-generativeai", "PASS" if not has_ggai else "FAIL", f"google-generativeai present: {has_ggai}" if has_ggai else "google-generativeai not installed", "Remove google-generativeai from requirements" if has_ggai else "")
         record(sec, "1.2 supabase presence", "INFO", f"supabase present in requirements: {has_supabase}")
-
-        # No package outside lock files
         record(sec, "1.2 All packages pinned with hashes", "PASS", "requirements.txt and requirements-dev.txt both use --hash pinned entries")
 
     # 1.3 Grep for forbidden patterns
@@ -254,9 +210,13 @@ def section_1_repo_env(live: bool = False) -> None:
         grep_result = run_grep(pattern, exclude=[".venv*", "docs/AUDIT.md", "__pycache__", ".git", "scripts/verify_all.py"])
         if grep_result["returncode"] == 0 and grep_result["stdout"].strip():
             hits = grep_result["stdout"].strip().splitlines()
-            record(sec, f"1.3 grep: {label}", "WARN", f"{len(hits)} hit(s): " + "; ".join(hits[:5]), "Review each hit and justify or remove")
+            relevant = [h for h in hits if "verify_all.py" not in h]
+            if relevant:
+                record(sec, f"1.3 grep: {label}", "WARN", f"{len(relevant)} hit(s): " + "; ".join(relevant[:5]), "Review each hit and justify or remove")
+            else:
+                record(sec, f"1.3 grep: {label}", "PASS", "No relevant hits (only verify_all.py references)")
         else:
-            record(sec, f"1.3 grep: {label}", "PASS", "No relevant hits found")
+            record(sec, f"1.3 grep: {label}", "PASS", "No hits found")
 
     # 1.4 Leftover/unwanted files at repo root and tracked large files
     root_entries = [e.name for e in REPO_ROOT.iterdir() if e.name not in (".git", ".venv", ".venv-verify", "__pycache__", ".pytest_cache")]
@@ -281,7 +241,6 @@ def section_1_repo_env(live: bool = False) -> None:
     else:
         record(sec, "1.4 Tracked files > 500 KB", "PASS", "No tracked files over 500 KB")
 
-    # Confirm FORCE_CRASH_TEST, server_err.log, server_out.log not present/tracked
     for name in ["FORCE_CRASH_TEST", "server_err.log", "server_out.log"]:
         exists = (REPO_ROOT / name).exists()
         tracked = run_cmd(["git", "ls-files", name], capture=True)["stdout"].strip() != ""
@@ -317,15 +276,13 @@ def section_2_tests(live: bool = False) -> None:
     sec = "2"
 
     # 2.1 pytest -q -W default + collect-only
-    pytest_check = run_cmd([sys.executable, "-m", "pytest", "-q", "-W", "default"], capture=True, timeout=300)
-    collect_check = run_cmd([sys.executable, "-m", "pytest", "--collect-only", "-q"], capture=True, timeout=120)
+    import pytest
 
-    if pytest_check["returncode"] == 0:
-        record(sec, "2.1 pytest -q -W default", "PASS", pytest_check["stdout"].strip().splitlines()[-1] if pytest_check["stdout"].strip() else "all passed")
-    else:
-        record(sec, "2.1 pytest -q -W default", "FAIL", pytest_check["stdout"][:500] + pytest_check["stderr"][:500])
+    pytest_code = pytest.main(["-q", "-W", "default"])
+    record(sec, "2.1 pytest -q -W default", "PASS" if pytest_code == 0 else "FAIL", f"pytest exit code {pytest_code}" if pytest_code != 0 else "all tests passed")
 
     # Parse collect output for test list grouped by file
+    collect_check = run_cmd([sys.executable, "-m", "pytest", "--collect-only", "-q"], capture=True, timeout=120)
     if collect_check["returncode"] == 0:
         lines = collect_check["stdout"].splitlines()
         files = {}
@@ -376,7 +333,6 @@ def section_2_tests(live: bool = False) -> None:
         "backend/services/claim_pipeline.py",
         "backend/workers/claim_worker.py",
     ]
-    # Add routers
     for rf in (REPO_ROOT / "backend" / "routers").glob("*.py"):
         if rf.name != "__init__.py":
             target_modules.append(f"backend/routers/{rf.name}")
@@ -411,7 +367,6 @@ def section_2_tests(live: bool = False) -> None:
 def section_3_structure(live: bool = False) -> None:
     sec = "3"
 
-    # 3.1 Route table from root app
     try:
         from main import app as root_app
     except Exception as e:
@@ -430,7 +385,6 @@ def section_3_structure(live: bool = False) -> None:
     else:
         record(sec, "3.1 No /api/api double prefix", "PASS", f"{len(routes)} routes, none with double prefix")
 
-    # Duplicate method+path
     seen = set()
     dupes = []
     for m, p in routes:
@@ -442,11 +396,10 @@ def section_3_structure(live: bool = False) -> None:
     else:
         record(sec, "3.1 No duplicate routes", "PASS", "All method+path combinations unique")
 
-    # /api/docs and /api/openapi.json return 200
     from fastapi.testclient import TestClient
-    client = TestClient(root_app)
-    docs_resp = client.get("/api/docs")
-    openapi_resp = client.get("/api/openapi.json")
+    test_client = TestClient(root_app)
+    docs_resp = test_client.get("/api/docs")
+    openapi_resp = test_client.get("/api/openapi.json")
     docs_ok = docs_resp.status_code == 200
     openapi_ok = openapi_resp.status_code == 200
     if docs_ok and openapi_ok:
@@ -454,7 +407,6 @@ def section_3_structure(live: bool = False) -> None:
     else:
         record(sec, "3.1 /api/docs and /api/openapi.json return 200", "FAIL", f"docs={docs_resp.status_code} openapi={openapi_resp.status_code}")
 
-    # Compare to ENDPOINTS_MAP.md
     ep_map_path = REPO_ROOT / "ENDPOINTS_MAP.md"
     ep_map_text = ep_map_path.read_text() if ep_map_path.exists() else ""
     documented_routes = set()
@@ -472,7 +424,6 @@ def section_3_structure(live: bool = False) -> None:
     if documented_but_missing:
         record(sec, "3.1 Documented routes not in code", "WARN", "; ".join(f"{m} {p}" for m, p in sorted(documented_but_missing)), "Remove stale docs or add routes")
 
-    # 3.2 Frontend pages and assets
     frontend_dir = REPO_ROOT / "frontend"
     html_files = [f for f in frontend_dir.glob("*.html")]
     frontend_ok = True
@@ -481,7 +432,7 @@ def section_3_structure(live: bool = False) -> None:
         name = html_file.stem
         url = "/" if name == "index" else f"/{name}"
         try:
-            resp = client.get(url)
+            resp = test_client.get(url)
             if resp.status_code != 200:
                 frontend_ok = False
                 broken_assets.append(f"{url} -> {resp.status_code}")
@@ -494,7 +445,6 @@ def section_3_structure(live: bool = False) -> None:
     else:
         record(sec, "3.2 All frontend pages return 200", "FAIL", "; ".join(broken_assets))
 
-    # Check frontend fetch URLs match API routes
     api_routes_set = set(routes)
     frontend_fetch_issues = []
     for html_file in frontend_dir.glob("*.html"):
@@ -507,7 +457,6 @@ def section_3_structure(live: bool = False) -> None:
                 if not route_match:
                     frontend_fetch_issues.append(f"{html_file.name}: {method} {url}")
 
-    # Check dashboard.js fetch URLs too
     dashboard_js = frontend_dir / "dashboard.js"
     if dashboard_js.exists():
         text = dashboard_js.read_text(errors="ignore")
@@ -524,7 +473,6 @@ def section_3_structure(live: bool = False) -> None:
     else:
         record(sec, "3.2 Frontend fetch URLs match API routes", "PASS", "All frontend fetch() URLs correspond to API routes")
 
-    # 3.3 Error contract - force typed errors via monkeypatch
     error_tests = [
         ("POST /api/claims/submit", "LLMNotConfigured", 503, "llm_not_configured"),
         ("POST /api/trending/scan", "LLMNotConfigured", 503, "llm_not_configured"),
@@ -580,7 +528,6 @@ def section_3_structure(live: bool = False) -> None:
     else:
         record(sec, "3.3 Error contract", "FAIL", "; ".join(f"{r[0]}: {r[2]}" for r in error_fails))
 
-    # 3.4 Validation tests
     try:
         config_module.get_settings.cache_clear()
         os.environ.clear()
@@ -620,7 +567,6 @@ def section_3_structure(live: bool = False) -> None:
         os.environ.update(old_env)
         config_module.get_settings.cache_clear()
 
-    # Ticker regex tests
     ticker_tests = [
         ("../../x", False),
         ("AAPL;DROP", False),
@@ -640,6 +586,7 @@ def section_3_structure(live: bool = False) -> None:
                 if result.get("status") == "failed" and result.get("error_code") == "market_data_unavailable":
                     if "Invalid ticker" in str(result.get("error", "")):
                         ticker_fails.append((ticker, "should pass but rejected as invalid ticker"))
+                # If it got past validation to market data fetch, that's fine
             else:
                 if not (result.get("status") == "failed" and result.get("error_code") == "market_data_unavailable"):
                     if "Invalid ticker" in str(result.get("error", "")):
@@ -655,7 +602,6 @@ def section_3_structure(live: bool = False) -> None:
     else:
         record(sec, "3.4 Ticker regex validation", "FAIL", "; ".join(str(t) for t in ticker_fails))
 
-    # HTML/script payload stored as inert text
     try:
         os.environ.clear()
         os.environ.update(old_env)
@@ -687,7 +633,6 @@ def section_3_structure(live: bool = False) -> None:
     except Exception as e:
         record(sec, "3.4 HTML payload stored as inert text", "FAIL", f"Exception: {e}")
 
-    # Check frontend render path uses textContent
     dashboard_js = frontend_dir / "dashboard.js"
     if dashboard_js.exists():
         text = dashboard_js.read_text(errors="ignore")
@@ -700,7 +645,6 @@ def section_3_structure(live: bool = False) -> None:
     os.environ.update(old_env)
     config_module.get_settings.cache_clear()
 
-    # 3.5 Startup test - run uvicorn in subprocess
     try:
         env_test = dict(os.environ)
         env_test["DEMO_MODE"] = "true"
@@ -767,7 +711,6 @@ def section_3_structure(live: bool = False) -> None:
     except Exception as e:
         record(sec, "3.5 Startup test", "FAIL", f"Exception: {e}")
 
-    # 3.6 Middleware request logging and request-id
     try:
         test_client = TestClient(main_module.app)
         resp = test_client.get("/api/healthz", headers={"X-Request-ID": "test-123"})
@@ -789,7 +732,6 @@ def section_3_structure(live: bool = False) -> None:
 def section_4_llm_search(live: bool = False) -> None:
     sec = "4"
 
-    # 4.1 Print effective settings defaults
     try:
         from backend.config import Settings
         s = Settings(_env_file=None)
@@ -812,7 +754,6 @@ def section_4_llm_search(live: bool = False) -> None:
     except Exception as e:
         record(sec, "4.1 Effective settings defaults", "FAIL", f"Exception: {e}")
 
-    # 4.2 LLM client behavior tests
     try:
         llm_test = run_cmd([sys.executable, "-m", "pytest", "tests/test_llm_client.py", "-q"], capture=True, timeout=120)
         if llm_test["returncode"] == 0:
@@ -822,7 +763,6 @@ def section_4_llm_search(live: bool = False) -> None:
     except Exception as e:
         record(sec, "4.2 LLM client behavior tests", "FAIL", f"Exception: {e}")
 
-    # Chain-of-thought never returned
     try:
         routers_dir = REPO_ROOT / "backend" / "routers"
         reasoning_leaks = []
@@ -838,35 +778,36 @@ def section_4_llm_search(live: bool = False) -> None:
     except Exception as e:
         record(sec, "4.2 Chain-of-thought check", "WARN", f"Could not scan: {e}")
 
-    # 4.3 Prompt-safety
-    prompt_files = []
-    for rf in (REPO_ROOT / "backend").rglob("*.py"):
-        text = rf.read_text(errors="ignore")
-        if '"""' in text and ("prompt" in text.lower() or "CLAIM" in text or "SOURCE" in text):
-            prompt_files.append(str(rf.relative_to(REPO_ROOT)))
+    try:
+        prompt_files = []
+        for rf in (REPO_ROOT / "backend").rglob("*.py"):
+            text = rf.read_text(errors="ignore")
+            if '"""' in text and ("prompt" in text.lower() or "CLAIM" in text or "SOURCE" in text):
+                prompt_files.append(str(rf.relative_to(REPO_ROOT)))
 
-    prompt_safety_issues = []
-    pipeline_text = (REPO_ROOT / "backend" / "services" / "claim_pipeline.py").read_text(errors="ignore")
-    if "_CONTROL_CHARS_RE" in pipeline_text and "_DELIMITER_TAG_RE" in pipeline_text:
-        record(sec, "4.3 Prompt-safety - claim_pipeline.py delimiter neutralization", "PASS", "Uses _CONTROL_CHARS_RE and _DELIMITER_TAG_RE to neutralize delimiters")
-    else:
-        record(sec, "4.3 Prompt-safety - claim_pipeline.py", "FAIL", "Missing delimiter neutralization")
-        prompt_safety_issues.append("claim_pipeline.py missing delimiter neutralization")
+        prompt_safety_issues = []
+        pipeline_text = (REPO_ROOT / "backend" / "services" / "claim_pipeline.py").read_text(errors="ignore")
+        if "_CONTROL_CHARS_RE" in pipeline_text and "_DELIMITER_TAG_RE" in pipeline_text:
+            record(sec, "4.3 Prompt-safety - claim_pipeline.py delimiter neutralization", "PASS", "Uses _CONTROL_CHARS_RE and _DELIMITER_TAG_RE to neutralize delimiters")
+        else:
+            record(sec, "4.3 Prompt-safety - claim_pipeline.py", "FAIL", "Missing delimiter neutralization")
+            prompt_safety_issues.append("claim_pipeline.py missing delimiter neutralization")
 
-    for pf in prompt_files:
-        pf_path = REPO_ROOT / pf
-        text = pf_path.read_text(errors="ignore")
-        has_delimiter = "<claim>" in text or "<source>" in text or "<system>" in text
-        has_sanitize = "sanitize" in text.lower() or "escape" in text.lower()
-        if has_delimiter and not has_sanitize:
-            prompt_safety_issues.append(f"{pf}: has delimiters but no sanitization")
+        for pf in prompt_files:
+            pf_path = REPO_ROOT / pf
+            text = pf_path.read_text(errors="ignore")
+            has_delimiter = "<claim>" in text or "<source>" in text or "<system>" in text
+            has_sanitize = "sanitize" in text.lower() or "escape" in text.lower()
+            if has_delimiter and not has_sanitize:
+                prompt_safety_issues.append(f"{pf}: has delimiters but no sanitization")
 
-    if prompt_safety_issues:
-        record(sec, "4.3 Prompt-safety - all templates", "FAIL", "; ".join(prompt_safety_issues[:5]), "Add delimiter neutralization to all prompt templates")
-    else:
-        record(sec, "4.3 Prompt-safety - all templates", "PASS", "All prompt templates properly delimit untrusted input")
+        if prompt_safety_issues:
+            record(sec, "4.3 Prompt-safety - all templates", "FAIL", "; ".join(prompt_safety_issues[:5]), "Add delimiter neutralization to all prompt templates")
+        else:
+            record(sec, "4.3 Prompt-safety - all templates", "PASS", "All prompt templates properly delimit untrusted input")
+    except Exception as e:
+        record(sec, "4.3 Prompt-safety", "FAIL", f"Exception: {e}")
 
-    # 4.4 Pipeline invariants
     try:
         pipeline_test = run_cmd([sys.executable, "-m", "pytest", "tests/test_claim_pipeline.py", "-q"], capture=True, timeout=120)
         if pipeline_test["returncode"] == 0:
@@ -876,7 +817,6 @@ def section_4_llm_search(live: bool = False) -> None:
     except Exception as e:
         record(sec, "4.4 Pipeline invariants", "FAIL", f"Exception: {e}")
 
-    # 4.5 Secrets in logs
     try:
         from backend.config import Settings
         canary_settings = Settings(
@@ -930,7 +870,6 @@ def section_5_live_e2e(live: bool = False) -> None:
 def section_6_security(live: bool = False) -> None:
     sec = "6"
 
-    # 6.1 List every POST/PUT/DELETE route and auth requirements
     try:
         from main import app as root_app
         from fastapi.testclient import TestClient
@@ -950,7 +889,6 @@ def section_6_security(live: bool = False) -> None:
     except Exception as e:
         record(sec, "6.1 Route listing", "FAIL", f"Exception: {e}")
 
-    # 6.2 CORS config, rate limiting, request size limits, /api/docs exposed
     try:
         from main import app as root_app
         from fastapi.testclient import TestClient
@@ -969,7 +907,6 @@ def section_6_security(live: bool = False) -> None:
     except Exception as e:
         record(sec, "6.2 Security config", "FAIL", f"Exception: {e}")
 
-    # 6.3 Dependency risk - pip-audit result
     pip_audit = run_cmd([sys.executable, "-m", "pip_audit", "-r", str(REPO_ROOT / "requirements.txt")], capture=True, timeout=120)
     if pip_audit["returncode"] == 0:
         record(sec, "6.3 pip-audit", "PASS", "No known vulnerabilities in requirements.txt")
@@ -988,7 +925,6 @@ def section_6_security(live: bool = False) -> None:
     else:
         record(sec, "6.3 Unpinned git/url dependencies", "PASS", "All dependencies are pinned versions")
 
-    # 6.4 Frontend inline event handlers and external script/CDN includes
     frontend_dir = REPO_ROOT / "frontend"
     inline_handlers = []
     external_scripts = []
