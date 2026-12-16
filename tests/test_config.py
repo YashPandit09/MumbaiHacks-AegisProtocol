@@ -100,3 +100,77 @@ def test_safe_summary_no_secrets():
     assert "67890" not in summary_str
     assert summary["llm"] == "configured"
     assert summary["admin_api_key"] == "configured"
+
+
+def test_search_provider_tavily_fallback_to_duckduckgo(caplog, monkeypatch):
+    """When SEARCH_PROVIDER=tavily without a key, fall back to duckduckgo and warn once."""
+    from backend.services import search_client as search_mod
+
+    fake_settings = Settings(_env_file=None, SEARCH_PROVIDER="tavily", TAVILY_API_KEY=None)
+    monkeypatch.setattr(search_mod, "get_settings", lambda: fake_settings)
+    monkeypatch.setattr(search_mod, "_tavily_fallback_warned", False)
+
+    with caplog.at_level("WARNING"):
+        p1 = search_mod.get_search_provider()
+        p2 = search_mod.get_search_provider()
+
+    assert p1.name == "duckduckgo"
+    assert p2.name == "duckduckgo"
+    assert fake_settings.effective_search_provider == "duckduckgo"
+    warnings = [r for r in caplog.records if "Falling back to DuckDuckGo" in r.getMessage()]
+    assert len(warnings) == 1
+
+
+def test_insert_evidence_bulk_and_search_provider_memory():
+    """insert_evidence_bulk stores all rows and update_claim_final_result records search_provider."""
+    from backend.db import database as db
+
+    claim = db.insert_claim(
+        claim_hash="test-hash-bulk-1",
+        claim_text="Test claim for bulk evidence",
+        normalized_text="test claim for bulk evidence",
+    )
+    cid = claim["id"]
+    rows = db.insert_evidence_bulk(
+        cid,
+        [
+            {"source_url": "https://a.example/1", "domain": "a.example", "title": "A", "summary": "S1", "stance": "supporting"},
+            {"source_url": "https://b.example/2", "domain": "b.example", "title": "B", "summary": "S2", "stance": "refuting"},
+            {"source_url": None, "summary": "S3", "stance": "neutral"},
+        ],
+    )
+    assert len(rows) == 3
+    assert len(db.get_evidence_by_claim_id(cid)) == 3
+
+    updated = db.update_claim_final_result(
+        claim_id=cid,
+        verdict="Unverified",
+        confidence=0.5,
+        severity="Low",
+        reasoning="Test",
+        search_provider="duckduckgo",
+    )
+    assert updated["search_provider"] == "duckduckgo"
+
+
+def test_new_llm_and_search_defaults_and_fallback_warning(caplog):
+    """Verify PART 3/B2 defaults and warning when LLM_FALLBACK_MODEL == LLM_MODEL."""
+    defaults = Settings(_env_file=None)
+    assert defaults.LLM_BASE_URL == "https://api.groq.com/openai/v1"
+    assert defaults.LLM_MODEL == "openai/gpt-oss-120b"
+    assert defaults.LLM_FALLBACK_MODEL == "openai/gpt-oss-20b"
+    assert defaults.LLM_JSON_MODE == "json_schema"
+    assert defaults.LLM_REASONING_EFFORT == "low"
+    assert defaults.LLM_TIMEOUT_SECONDS == 30.0
+    assert defaults.LLM_MAX_RETRIES == 2
+    assert defaults.MAX_CLAIM_CHARS == 2000
+    assert defaults.SEARCH_PROVIDER == "tavily"
+    assert defaults.SEARCH_MAX_RESULTS == 5
+
+    with caplog.at_level("WARNING"):
+        Settings(
+            _env_file=None,
+            LLM_MODEL="openai/gpt-oss-120b",
+            LLM_FALLBACK_MODEL="openai/gpt-oss-120b",
+        )
+    assert any("equals LLM_MODEL" in r.getMessage() for r in caplog.records)

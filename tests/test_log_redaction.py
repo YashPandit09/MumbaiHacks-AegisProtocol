@@ -118,3 +118,23 @@ def test_install_redaction_adds_filter():
     install_redaction()
     root = logging.getLogger()
     assert any(isinstance(f, SecretRedactionFilter) for f in root.filters)
+
+
+def test_parameterized_log_record_redacted_without_typeerror():
+    """LogRecords with %-formatting args (like httpx) must not raise TypeError."""
+    s = Settings(LLM_API_KEY="gsk_1234567890abcdef1234567890")
+    filt = SecretRedactionFilter(settings=s)
+
+    record = logging.LogRecord(
+        name="httpx",
+        level=logging.INFO,
+        pathname="",
+        lineno=0,
+        msg='HTTP Request: %s %s "%s %d %s"',
+        args=("GET", "https://example.com/?key=gsk_1234567890abcdef1234567890", "HTTP/1.1", 200, "OK"),
+        exc_info=None,
+    )
+    assert filt.filter(record) is True
+    formatted = record.getMessage()
+    assert "gsk_1234567890abcdef1234567890" not in formatted
+    assert "**REDACTED**" in formatted

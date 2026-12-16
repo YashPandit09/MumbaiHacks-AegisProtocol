@@ -6,11 +6,14 @@ file). Secrets are stored as pydantic `SecretStr` and must be read with
 use `safe_summary()` for presence-only logging.
 """
 
+import logging
 import re
 from functools import lru_cache
-from typing import List, Optional
-from pydantic import Field, SecretStr
+from typing import List, Literal, Optional
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings
+
+logger = logging.getLogger(__name__)
 
 
 def _is_placeholder(value: Optional[str]) -> bool:
@@ -36,14 +39,20 @@ class Settings(BaseSettings):
     # ------------------------------------------------------------------
     LLM_BASE_URL: str = Field(default="https://api.groq.com/openai/v1")
     LLM_API_KEY: Optional[SecretStr] = Field(default=None)
-    LLM_MODEL: str = Field(default="llama-3.1-8b-instant")
-    LLM_FALLBACK_MODEL: str = Field(default="llama-3.1-8b-instant")
+    LLM_MODEL: str = Field(default="openai/gpt-oss-120b")
+    LLM_FALLBACK_MODEL: str = Field(default="openai/gpt-oss-20b")
+    LLM_JSON_MODE: Literal["json_schema", "json_object"] = Field(default="json_schema")
+    LLM_REASONING_EFFORT: Literal["low", "medium", "high", "none"] = Field(default="low")
+    LLM_TIMEOUT_SECONDS: float = Field(default=30.0)
+    LLM_MAX_RETRIES: int = Field(default=2)
+    MAX_CLAIM_CHARS: int = Field(default=2000)
 
     # ------------------------------------------------------------------
     # Search providers
     # ------------------------------------------------------------------
     TAVILY_API_KEY: Optional[SecretStr] = Field(default=None)
-    SEARCH_PROVIDER: str = Field(default="tavily")  # tavily | duckduckgo | none
+    SEARCH_PROVIDER: Literal["tavily", "duckduckgo", "none"] = Field(default="tavily")
+    SEARCH_MAX_RESULTS: int = Field(default=5)
 
     # ------------------------------------------------------------------
     # Search / scraping (optional integrations)
@@ -92,6 +101,20 @@ class Settings(BaseSettings):
         "case_sensitive": True,
         "extra": "ignore",
     }
+
+    @model_validator(mode="after")
+    def _warn_if_fallback_equals_primary(self) -> "Settings":
+        if (
+            self.LLM_FALLBACK_MODEL
+            and self.LLM_MODEL
+            and self.LLM_FALLBACK_MODEL.strip() == self.LLM_MODEL.strip()
+        ):
+            logger.warning(
+                "LLM_FALLBACK_MODEL (%s) equals LLM_MODEL (%s); fallback will not provide model diversity.",
+                self.LLM_FALLBACK_MODEL,
+                self.LLM_MODEL,
+            )
+        return self
 
     # ------------------------------------------------------------------
     # Derived helpers
@@ -151,7 +174,11 @@ class Settings(BaseSettings):
             "llm": "configured" if self.has_llm else "missing",
             "llm_base_url": self.LLM_BASE_URL if self.has_llm else None,
             "llm_model": self.LLM_MODEL if self.has_llm else None,
+            "llm_fallback_model": self.LLM_FALLBACK_MODEL if self.has_llm else None,
+            "llm_json_mode": self.LLM_JSON_MODE,
+            "llm_reasoning_effort": self.LLM_REASONING_EFFORT,
             "search_provider": self.effective_search_provider,
+            "search_max_results": self.SEARCH_MAX_RESULTS,
             "tavily": "configured" if self.has_tavily else "missing",
             "supabase": "configured" if self.has_supabase else "missing",
             "apify": "configured" if self.has_apify else "missing",

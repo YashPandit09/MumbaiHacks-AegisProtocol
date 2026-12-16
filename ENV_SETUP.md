@@ -18,8 +18,10 @@ This guide will help you set up all the required API keys for the Aegis Protocol
 ```env
 LLM_BASE_URL=https://api.groq.com/openai/v1
 LLM_API_KEY=YOUR_KEY_HERE
-LLM_MODEL=llama-3.1-8b-instant
-LLM_FALLBACK_MODEL=llama-3.1-8b-instant
+LLM_MODEL=openai/gpt-oss-120b
+LLM_FALLBACK_MODEL=openai/gpt-oss-20b
+LLM_JSON_MODE=json_schema
+LLM_REASONING_EFFORT=low
 ```
 
 **Cost:** Free tier available (rate limits apply)

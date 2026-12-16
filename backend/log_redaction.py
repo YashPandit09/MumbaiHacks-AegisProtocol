@@ -1,7 +1,7 @@
 """Log redaction filter that scrubs secret values from all log output.
 
 Applied to ALL handlers (including uvicorn's) at startup. Redacts:
-- Configured secret values (Gemini keys, admin key, etc.)
+- Configured secret values (LLM keys, Tavily key, admin key, etc.)
 - Common secret patterns: gsk_..., tvly-..., JWTs starting eyJ, Bearer tokens
 - API key query parameters (api_key=, apikey=, key=)
 """
@@ -71,6 +71,7 @@ class SecretRedactionFilter(logging.Filter):
             msg = pattern.sub(replacement, msg)
 
         record.msg = msg
+        record.args = ()
         return True
 
 
