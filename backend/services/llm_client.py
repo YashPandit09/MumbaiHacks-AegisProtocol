@@ -1,0 +1,583 @@
+"""Unified async LLM client built on the OpenAI SDK (`AsyncOpenAI`).
+
+Supports Groq, OpenAI, and any OpenAI-compatible chat completions endpoint:
+- `generate_text(...)` for plain text responses
+- `generate_json(...)` for Pydantic-validated structured JSON responses
+- `list_models(...)` for model availability diagnostics
+
+Features:
+- `json_schema` structured outputs with automatic downgrade to `json_object`
+  when rejected by the provider
+- One repair retry on malformed JSON / schema mismatch, then `LLMResponseError`
+- Retries with exponential backoff + jitter, honoring `Retry-After` on 429
+- One-time fallback to `LLM_FALLBACK_MODEL` when the primary model exhausts retries
+- Reasoning-model safe parameters (no unsupported params, generous
+  `max_completion_tokens`, `<think>` / `reasoning_content` stripped)
+- Typed exceptions mapped to HTTP status codes in routers
+- Observability logging (model, latency_ms, attempts, tokens) without secrets
+  or full user prompt text
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import random
+import re
+import time
+from typing import Any, Dict, List, Optional, Type, TypeVar
+
+from openai import (
+    APIConnectionError,
+    APIStatusError,
+    APITimeoutError,
+    AsyncOpenAI,
+    BadRequestError,
+    RateLimitError,
+)
+from pydantic import BaseModel, ValidationError
+
+from backend.config import get_settings
+
+logger = logging.getLogger(__name__)
+
+T = TypeVar("T", bound=BaseModel)
+
+_THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
+_CODE_FENCE_START_RE = re.compile(r"^```(?:json)?\s*", re.IGNORECASE)
+_CODE_FENCE_END_RE = re.compile(r"\s*```$")
+
+
+# ---------------------------------------------------------------------------
+# Typed errors
+# ---------------------------------------------------------------------------
+
+class LLMError(Exception):
+    """Base error for LLM client failures."""
+
+    status_code: int = 502
+    error_code: str = "llm_error"
+
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.message = message
+
+
+class LLMNotConfigured(LLMError):
+    """Raised when LLM_API_KEY is missing or placeholder."""
+
+    status_code = 503
+    error_code = "llm_not_configured"
+
+
+class LLMRateLimited(LLMError):
+    """Raised when the LLM provider returns HTTP 429 after retries."""
+
+    status_code = 429
+    error_code = "llm_rate_limited"
+
+
+class LLMTimeout(LLMError):
+    """Raised when the LLM request times out after retries."""
+
+    status_code = 504
+    error_code = "llm_timeout"
+
+
+class LLMResponseError(LLMError):
+    """Raised when the LLM returns unusable or invalid JSON/content."""
+
+    status_code = 502
+    error_code = "llm_response_error"
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def is_reasoning_model(model_name: str) -> bool:
+    """Return True if the model behaves as a reasoning model."""
+    lower = (model_name or "").lower()
+    return any(
+        token in lower
+        for token in ("gpt-oss", "o1", "o3", "o4", "deepseek-r1", "qwq", "-r1")
+    )
+
+
+def _strip_reasoning_and_fences(text: str) -> str:
+    """Remove <think>...</think> blocks and markdown code fences."""
+    cleaned = _THINK_BLOCK_RE.sub("", text or "").strip()
+    cleaned = _CODE_FENCE_START_RE.sub("", cleaned)
+    cleaned = _CODE_FENCE_END_RE.sub("", cleaned)
+    return cleaned.strip()
+
+
+def _make_strict_schema(node: Any) -> Any:
+    """Recursively add additionalProperties=False to object schemas for strict json_schema."""
+    if isinstance(node, dict):
+        out = {k: _make_strict_schema(v) for k, v in node.items()}
+        if out.get("type") == "object" or "properties" in out:
+            out.setdefault("additionalProperties", False)
+            if "properties" in out and "required" not in out:
+                out["required"] = list(out["properties"].keys())
+        return out
+    if isinstance(node, list):
+        return [_make_strict_schema(item) for item in node]
+    return node
+
+
+def _build_json_schema_format(schema: Type[BaseModel]) -> Dict[str, Any]:
+    raw_schema = _make_strict_schema(schema.model_json_schema())
+    return {
+        "type": "json_schema",
+        "json_schema": {
+            "name": schema.__name__,
+            "strict": True,
+            "schema": raw_schema,
+        },
+    }
+
+
+def _extract_retry_after(exc: Exception) -> Optional[float]:
+    """Extract Retry-After delay in seconds from an OpenAI SDK exception if present."""
+    resp = getattr(exc, "response", None)
+    if resp is None:
+        return None
+    headers = getattr(resp, "headers", None)
+    if not headers:
+        return None
+    val = headers.get("retry-after") or headers.get("Retry-After")
+    if val is None:
+        return None
+    try:
+        delay = float(val)
+        return max(0.0, min(delay, 60.0))
+    except (TypeError, ValueError):
+        return None
+
+
+def _is_schema_rejection(exc: Exception) -> bool:
+    """Return True if a 400/422 error indicates json_schema response_format is unsupported."""
+    if isinstance(exc, BadRequestError) or (
+        isinstance(exc, APIStatusError) and exc.status_code in (400, 422)
+    ):
+        msg = str(exc).lower()
+        return any(
+            kw in msg
+            for kw in ("json_schema", "response_format", "schema", "strict", "structured")
+        )
+    return False
+
+
+def make_async_client(timeout: Optional[float] = None) -> AsyncOpenAI:
+    """Create an AsyncOpenAI client configured from current settings."""
+    settings = get_settings()
+    if not settings.has_llm:
+        raise LLMNotConfigured("LLM API is not configured. Set LLM_API_KEY.")
+    return AsyncOpenAI(
+        api_key=settings.LLM_API_KEY.get_secret_value(),
+        base_url=settings.LLM_BASE_URL.rstrip("/"),
+        timeout=timeout if timeout is not None else settings.LLM_TIMEOUT_SECONDS,
+        max_retries=0,  # retries are managed explicitly by llm_client
+    )
+
+
+def _build_completion_kwargs(
+    *,
+    model: str,
+    messages: List[Dict[str, str]],
+    temperature: float,
+    max_tokens: int,
+    response_format: Optional[Dict[str, Any]],
+    reasoning_effort: str,
+) -> Dict[str, Any]:
+    kwargs: Dict[str, Any] = {
+        "model": model,
+        "messages": messages,
+    }
+    if is_reasoning_model(model):
+        kwargs["max_completion_tokens"] = max(max_tokens, 2048)
+        if reasoning_effort and reasoning_effort != "none":
+            kwargs["reasoning_effort"] = reasoning_effort
+    else:
+        kwargs["max_completion_tokens"] = max_tokens
+        kwargs["temperature"] = temperature
+
+    if response_format is not None:
+        kwargs["response_format"] = response_format
+    return kwargs
+
+
+async def _call_once_with_retries(
+    *,
+    client: AsyncOpenAI,
+    model: str,
+    messages: List[Dict[str, str]],
+    temperature: float,
+    max_tokens: int,
+    response_format: Optional[Dict[str, Any]],
+    reasoning_effort: str,
+    max_retries: int,
+) -> tuple[str, int, Dict[str, int], Optional[Dict[str, Any]]]:
+    """Execute chat completion with backoff+jitter retries and schema downgrade.
+
+    Returns:
+        (content, attempts_used, token_usage, effective_response_format)
+    """
+    attempts = 0
+    active_format = response_format
+    total_attempts = 1 + max(0, max_retries)
+    last_exc: Optional[Exception] = None
+
+    while attempts < total_attempts:
+        attempts += 1
+        kwargs = _build_completion_kwargs(
+            model=model,
+            messages=messages,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            response_format=active_format,
+            reasoning_effort=reasoning_effort,
+        )
+        try:
+            resp = await client.chat.completions.create(**kwargs)
+            choice = resp.choices[0] if resp.choices else None
+            raw_content = getattr(getattr(choice, "message", None), "content", None)
+            if not raw_content or not str(raw_content).strip():
+                raise LLMResponseError("LLM returned empty message content")
+            content = _THINK_BLOCK_RE.sub("", str(raw_content)).strip()
+            if not content:
+                raise LLMResponseError("LLM returned only reasoning tokens with no content")
+
+            usage_obj = getattr(resp, "usage", None)
+            usage = {
+                "prompt_tokens": int(getattr(usage_obj, "prompt_tokens", 0) or 0),
+                "completion_tokens": int(getattr(usage_obj, "completion_tokens", 0) or 0),
+                "total_tokens": int(getattr(usage_obj, "total_tokens", 0) or 0),
+            }
+            return content, attempts, usage, active_format
+
+        except BadRequestError as exc:
+            if (
+                active_format is not None
+                and active_format.get("type") == "json_schema"
+                and _is_schema_rejection(exc)
+            ):
+                logger.warning(
+                    "Provider rejected json_schema response_format for model=%s; "
+                    "downgrading to json_object",
+                    model,
+                )
+                active_format = {"type": "json_object"}
+                # Don't count schema downgrade against transport retries
+                attempts -= 1
+                total_attempts = max(total_attempts, attempts + 1)
+                continue
+            raise LLMResponseError(f"LLM bad request: {exc}") from exc
+
+        except RateLimitError as exc:
+            last_exc = exc
+            if attempts >= total_attempts:
+                break
+            retry_after = _extract_retry_after(exc)
+            delay = (
+                retry_after
+                if retry_after is not None
+                else (0.5 * (2 ** (attempts - 1))) + random.uniform(0.0, 0.25)
+            )
+            logger.warning(
+                "LLM rate limited (model=%s, attempt=%d/%d); sleeping %.2fs",
+                model,
+                attempts,
+                total_attempts,
+                delay,
+            )
+            await asyncio.sleep(delay)
+
+        except APITimeoutError as exc:
+            last_exc = exc
+            if attempts >= total_attempts:
+                break
+            delay = (0.5 * (2 ** (attempts - 1))) + random.uniform(0.0, 0.25)
+            logger.warning(
+                "LLM timeout (model=%s, attempt=%d/%d); retrying in %.2fs",
+                model,
+                attempts,
+                total_attempts,
+                delay,
+            )
+            await asyncio.sleep(delay)
+
+        except APIConnectionError as exc:
+            last_exc = exc
+            if attempts >= total_attempts:
+                break
+            delay = (0.5 * (2 ** (attempts - 1))) + random.uniform(0.0, 0.25)
+            logger.warning(
+                "LLM connection error (model=%s, attempt=%d/%d); retrying in %.2fs",
+                model,
+                attempts,
+                total_attempts,
+                delay,
+            )
+            await asyncio.sleep(delay)
+
+        except APIStatusError as exc:
+            if (
+                active_format is not None
+                and active_format.get("type") == "json_schema"
+                and _is_schema_rejection(exc)
+            ):
+                logger.warning(
+                    "Provider rejected json_schema response_format (status=%s); "
+                    "downgrading to json_object",
+                    exc.status_code,
+                )
+                active_format = {"type": "json_object"}
+                attempts -= 1
+                total_attempts = max(total_attempts, attempts + 1)
+                continue
+            last_exc = exc
+            if exc.status_code >= 500 and attempts < total_attempts:
+                delay = (0.5 * (2 ** (attempts - 1))) + random.uniform(0.0, 0.25)
+                await asyncio.sleep(delay)
+                continue
+            if exc.status_code == 429:
+                raise LLMRateLimited(f"LLM rate limited: {exc}") from exc
+            raise LLMResponseError(f"LLM API error ({exc.status_code}): {exc}") from exc
+
+    if isinstance(last_exc, RateLimitError):
+        raise LLMRateLimited(f"LLM rate limited after {attempts} attempts: {last_exc}") from last_exc
+    if isinstance(last_exc, APITimeoutError):
+        raise LLMTimeout(f"LLM timed out after {attempts} attempts: {last_exc}") from last_exc
+    if isinstance(last_exc, LLMError):
+        raise last_exc
+    raise LLMResponseError(f"LLM request failed after {attempts} attempts: {last_exc}")
+
+
+async def _run_with_fallback(
+    *,
+    messages: List[Dict[str, str]],
+    temperature: float,
+    max_tokens: int,
+    response_format: Optional[Dict[str, Any]],
+    model: Optional[str],
+    client: Optional[AsyncOpenAI],
+) -> tuple[str, str, int, Dict[str, int], Optional[Dict[str, Any]]]:
+    """Run primary model with retries, then one-time fallback to LLM_FALLBACK_MODEL."""
+    settings = get_settings()
+    primary_model = model or settings.LLM_MODEL
+    fallback_model = settings.LLM_FALLBACK_MODEL
+    own_client = client is None
+    active_client = client or make_async_client()
+
+    start = time.monotonic()
+    total_attempts = 0
+    try:
+        try:
+            content, attempts, usage, eff_fmt = await _call_once_with_retries(
+                client=active_client,
+                model=primary_model,
+                messages=messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                response_format=response_format,
+                reasoning_effort=settings.LLM_REASONING_EFFORT,
+                max_retries=settings.LLM_MAX_RETRIES,
+            )
+            total_attempts += attempts
+            latency_ms = int((time.monotonic() - start) * 1000)
+            logger.info(
+                "LLM call completed model=%s latency_ms=%d attempts=%d "
+                "prompt_tokens=%d completion_tokens=%d total_tokens=%d",
+                primary_model,
+                latency_ms,
+                total_attempts,
+                usage["prompt_tokens"],
+                usage["completion_tokens"],
+                usage["total_tokens"],
+            )
+            return content, primary_model, total_attempts, usage, eff_fmt
+
+        except LLMError as primary_err:
+            if not fallback_model or fallback_model == primary_model:
+                raise
+            logger.warning(
+                "Primary model=%s failed (%s); attempting one-time fallback model=%s",
+                primary_model,
+                type(primary_err).__name__,
+                fallback_model,
+            )
+            content, fb_attempts, usage, eff_fmt = await _call_once_with_retries(
+                client=active_client,
+                model=fallback_model,
+                messages=messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                response_format=response_format,
+                reasoning_effort=settings.LLM_REASONING_EFFORT,
+                max_retries=0,
+            )
+            total_attempts += fb_attempts
+            latency_ms = int((time.monotonic() - start) * 1000)
+            logger.info(
+                "LLM fallback completed model=%s latency_ms=%d attempts=%d "
+                "prompt_tokens=%d completion_tokens=%d total_tokens=%d",
+                fallback_model,
+                latency_ms,
+                total_attempts,
+                usage["prompt_tokens"],
+                usage["completion_tokens"],
+                usage["total_tokens"],
+            )
+            return content, fallback_model, total_attempts, usage, eff_fmt
+    finally:
+        if own_client:
+            try:
+                await active_client.close()
+            except Exception:
+                pass
+
+
+# ---------------------------------------------------------------------------
+# Public API
+# ---------------------------------------------------------------------------
+
+async def generate_text(
+    prompt: str,
+    *,
+    system: Optional[str] = None,
+    model: Optional[str] = None,
+    temperature: float = 0.2,
+    max_tokens: int = 1024,
+    client: Optional[AsyncOpenAI] = None,
+) -> str:
+    """Generate a plain-text completion using the configured OpenAI-compatible LLM."""
+    messages: List[Dict[str, str]] = []
+    if system:
+        messages.append({"role": "system", "content": system})
+    messages.append({"role": "user", "content": prompt})
+
+    content, _, _, _, _ = await _run_with_fallback(
+        messages=messages,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        response_format=None,
+        model=model,
+        client=client,
+    )
+    return _strip_reasoning_and_fences(content)
+
+
+async def generate_json(
+    prompt: str,
+    schema: Type[T],
+    *,
+    system: Optional[str] = None,
+    model: Optional[str] = None,
+    temperature: float = 0.2,
+    max_tokens: int = 2048,
+    client: Optional[AsyncOpenAI] = None,
+) -> T:
+    """Generate a structured JSON response validated against a Pydantic schema.
+
+    Uses `LLM_JSON_MODE` (`json_schema` or `json_object`), downgrades from
+    `json_schema` to `json_object` automatically if rejected, and performs
+    one repair retry if parsing/validation fails before raising `LLMResponseError`.
+    """
+    settings = get_settings()
+    if settings.LLM_JSON_MODE == "json_schema":
+        response_format: Dict[str, Any] = _build_json_schema_format(schema)
+    else:
+        response_format = {"type": "json_object"}
+
+    schema_hint = json.dumps(schema.model_json_schema())
+    sys_msg = (
+        f"{system}\n\n" if system else ""
+    ) + f"Respond ONLY with a valid JSON object matching this JSON Schema:\n{schema_hint}"
+
+    messages: List[Dict[str, str]] = [
+        {"role": "system", "content": sys_msg},
+        {"role": "user", "content": prompt},
+    ]
+
+    content, used_model, _, _, eff_fmt = await _run_with_fallback(
+        messages=messages,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        response_format=response_format,
+        model=model,
+        client=client,
+    )
+
+    cleaned = _strip_reasoning_and_fences(content)
+    try:
+        parsed = json.loads(cleaned)
+        return schema.model_validate(parsed)
+    except (json.JSONDecodeError, ValidationError) as first_err:
+        logger.warning(
+            "LLM JSON validation failed on first attempt (model=%s): %s; attempting repair retry",
+            used_model,
+            first_err,
+        )
+        repair_messages = messages + [
+            {"role": "assistant", "content": cleaned},
+            {
+                "role": "user",
+                "content": (
+                    f"Your previous response was invalid JSON or failed schema validation "
+                    f"({first_err}). Return ONLY a corrected JSON object matching the schema."
+                ),
+            },
+        ]
+        own_client = client is None
+        active_client = client or make_async_client()
+        try:
+            repaired_content, _, _, _ = await _call_once_with_retries(
+                client=active_client,
+                model=used_model,
+                messages=repair_messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                response_format=eff_fmt,
+                reasoning_effort=settings.LLM_REASONING_EFFORT,
+                max_retries=0,
+            )
+        finally:
+            if own_client:
+                try:
+                    await active_client.close()
+                except Exception:
+                    pass
+
+        repaired_cleaned = _strip_reasoning_and_fences(repaired_content)
+        try:
+            repaired_parsed = json.loads(repaired_cleaned)
+            return schema.model_validate(repaired_parsed)
+        except (json.JSONDecodeError, ValidationError) as second_err:
+            raise LLMResponseError(
+                f"LLM returned invalid JSON after repair retry: {second_err}"
+            ) from second_err
+
+
+async def list_models(*, client: Optional[AsyncOpenAI] = None) -> List[str]:
+    """List available model IDs from the configured LLM API."""
+    own_client = client is None
+    active_client = client or make_async_client()
+    try:
+        resp = await active_client.models.list()
+        data = getattr(resp, "data", []) or []
+        return sorted(str(getattr(m, "id", "")) for m in data if getattr(m, "id", None))
+    except APITimeoutError as exc:
+        raise LLMTimeout(f"Timed out listing models: {exc}") from exc
+    except RateLimitError as exc:
+        raise LLMRateLimited(f"Rate limited listing models: {exc}") from exc
+    except Exception as exc:
+        raise LLMResponseError(f"Failed to list models: {exc}") from exc
+    finally:
+        if own_client:
+            try:
+                await active_client.close()
+            except Exception:
+                pass
