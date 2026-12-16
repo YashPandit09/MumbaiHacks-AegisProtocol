@@ -1,4 +1,3 @@
-import os
 import logging
 import random
 from typing import List, Dict
@@ -8,13 +7,16 @@ import json
 import threading
 import pandas as pd
 
+from backend.config import get_settings
+
+settings = get_settings()
 logger = logging.getLogger(__name__)
 
 def _stream_sample_csv(csv_path: str, n: int) -> pd.DataFrame:
     chunksize = 10000
     reservoir: List[Dict] = []
     total_seen = 0
-    scan_limit = int(os.getenv("DASHBOARD_SCAN_LIMIT", "20000"))
+    scan_limit = settings.DASHBOARD_SCAN_LIMIT
     
     try_encodings = ["utf-8", "latin-1"]
     for enc in try_encodings:
@@ -64,7 +66,7 @@ def _stream_sample_zip(zip_path: str, n: int) -> pd.DataFrame:
     chunksize = 10000
     reservoir: List[Dict] = []
     total_seen = 0
-    scan_limit = int(os.getenv("DASHBOARD_SCAN_LIMIT", "20000"))
+    scan_limit = settings.DASHBOARD_SCAN_LIMIT
 
     with zipfile.ZipFile(zip_path, 'r') as z:
         # Pick first CSV inside the zip

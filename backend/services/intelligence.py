@@ -2,23 +2,19 @@
 Intelligence Service using Google Gemini.
 Handles sentiment analysis and threat detection for the Trending Agent.
 """
-import os
 import json
 import logging
 import time
 import google.generativeai as genai
 from typing import List, Dict, Any
 
+from backend.config import get_settings
+
+settings = get_settings()
 logger = logging.getLogger(__name__)
 
-# Load all available Gemini API keys
-GEMINI_KEYS = []
-for i in range(1, 4):  # Check for GEMINI_API_KEY, GEMINI_API_KEY_1, GEMINI_API_KEY_2
-    key_name = f"GEMINI_API_KEY_{i}" if i > 1 else "GEMINI_API_KEY"
-    key = os.getenv(key_name)
-    if key:
-        GEMINI_KEYS.append(key)
-        logger.info(f"Loaded {key_name}")
+# Load all available Gemini API keys (deduplicated, from settings)
+GEMINI_KEYS = settings.gemini_keys
 
 if not GEMINI_KEYS:
     logger.warning("No GEMINI_API_KEY found. Intelligence service will return mock data.")
@@ -27,6 +23,7 @@ else:
 
 # Round-robin counter for key rotation
 _key_index = 0
+
 
 def get_next_api_key():
     """Get the next API key in round-robin fashion."""
@@ -50,7 +47,17 @@ def analyze_sentiment(text_items: List[str]) -> List[Dict[str, Any]]:
     if not text_items:
         return []
 
-    if not GEMINI_KEYS:
+    if not settings.has_gemini:
+        if settings.DEMO_MODE:
+            return [
+                {
+                    "sentiment_score": 0,
+                    "is_threat": False,
+                    "summary": "Analysis skipped (demo mode)",
+                    "demo": True,
+                }
+                for _ in text_items
+            ]
         logger.warning("Skipping Gemini analysis (no keys). Returning neutral mocks.")
         return [
             {"sentiment_score": 0, "is_threat": False, "summary": "Analysis skipped (no key)"}
@@ -64,7 +71,7 @@ def analyze_sentiment(text_items: List[str]) -> List[Dict[str, Any]]:
             genai.configure(api_key=api_key)
             logger.info(f"Using API key #{(_key_index % len(GEMINI_KEYS)) + 1} for sentiment analysis")
             
-            model = genai.GenerativeModel('gemini-2.0-flash-lite')
+            model = genai.GenerativeModel(settings.GEMINI_MODEL)
             
             # Construct a batch prompt
             prompt = """
@@ -138,7 +145,9 @@ def generate_defense(rumor_text: str) -> str:
     Generate a pre-bunking or denial statement for a rumor.
     Uses round-robin across available API keys.
     """
-    if not GEMINI_KEYS:
+    if not settings.has_gemini:
+        if settings.DEMO_MODE:
+            return f"[DEMO] Defense statement for rumor: {rumor_text[:100]}..."
         return "Gemini API Key missing. Cannot generate defense."
 
     try:
@@ -147,7 +156,7 @@ def generate_defense(rumor_text: str) -> str:
         genai.configure(api_key=api_key)
         logger.info(f"Using API key #{(_key_index % len(GEMINI_KEYS)) + 1} for defense generation")
         
-        model = genai.GenerativeModel('gemini-2.0-flash-lite')
+        model = genai.GenerativeModel(settings.GEMINI_MODEL)
         prompt = f"""
         You are a PR Crisis Manager for a top Bollywood Star. 
         A malicious rumor is spreading: "{rumor_text}". 
@@ -176,7 +185,18 @@ def analyze_security_risk(mentions: List[Dict[str, Any]], vip_name: str) -> List
     if not mentions:
         return []
     
-    if not GEMINI_KEYS:
+    if not settings.has_gemini:
+        if settings.DEMO_MODE:
+            demo_threats = []
+            for i, mention in enumerate(mentions):
+                demo_threats.append({
+                    **mention,
+                    'risk_level': 'LOW',
+                    'threat_type': 'GENERAL',
+                    'reason': '[DEMO] Gemini not configured — security analysis skipped',
+                    'demo': True,
+                })
+            return demo_threats
         logger.warning("Skipping security analysis (no keys). Returning empty list.")
         return []
     
@@ -186,7 +206,7 @@ def analyze_security_risk(mentions: List[Dict[str, Any]], vip_name: str) -> List
         genai.configure(api_key=api_key)
         logger.info(f"Using API key #{(_key_index % len(GEMINI_KEYS)) + 1} for security analysis")
         
-        model = genai.GenerativeModel('gemini-2.0-flash-lite')
+        model = genai.GenerativeModel(settings.GEMINI_MODEL)
         
         # Prepare mentions for analysis
         mentions_text = []

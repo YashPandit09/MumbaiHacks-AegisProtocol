@@ -8,25 +8,20 @@ autonomous crisis response strategies using advanced AI reasoning.
 import asyncio
 import json
 import logging
-import os
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Tuple
-from dotenv import load_dotenv
 
 import google.generativeai as genai
 
 from backend.agents.scout_agent import ScoutAgent
 from backend.agents.trending_agent import TrendingAgent
+from backend.config import get_settings
 
-# Load environment variables
-load_dotenv()
+settings = get_settings()
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
-
-# Configure Gemini
-genai.configure(api_key=os.getenv("GEMINI_API_KEY"))
 
 
 class CoordinatorAgent:
@@ -49,9 +44,14 @@ class CoordinatorAgent:
         self.trending = TrendingAgent()
         
         # High-reasoning model for crisis response (fast, economical)
-        self.response_model = genai.GenerativeModel('gemini-2.0-flash-lite')
-        
-        # Surveillance state
+        self.response_model = genai.GenerativeModel(settings.GEMINI_MODEL)
+        self._gemini_api_key = settings.gemini_keys[0] if settings.gemini_keys else None
+
+        if self._gemini_api_key:
+            genai.configure(api_key=self._gemini_api_key)
+            logger.info(f"   Response AI: {settings.GEMINI_MODEL} (configured)")
+        else:
+            logger.warning("   Response AI: GEMINI_API_KEY not configured — crisis responses will be degraded")
         self.surveillance_active = False
         self.monitored_tickers = []
         
@@ -288,6 +288,19 @@ Return ONLY valid JSON in this exact format:
 }}"""
 
         try:
+            if not self._gemini_api_key:
+                logger.warning("⚠️ No Gemini API key — returning demo crisis response")
+                demo_response = {
+                    'status': 'demo',
+                    'cease_desist': f"[DEMO] Cease & desist for {company_name} regarding: {headline}",
+                    'official_denial': f"[DEMO] Official denial: The story about {company_name} is false.",
+                    'ceo_alert': f"[DEMO] CEO alert: {company_name} stock impacted by misinformation",
+                    'generated_at': datetime.now().isoformat()
+                }
+                if settings.DEMO_MODE:
+                    demo_response["demo"] = True
+                return demo_response
+
             logger.info("🧠 Consulting Gemini AI for crisis response...")
             response = self.response_model.generate_content(prompt)
             result_text = response.text.strip()

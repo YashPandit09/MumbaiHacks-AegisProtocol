@@ -9,21 +9,20 @@ Routes are grouped into APIRouters under backend/routers/ and included here.
 The root main.py mounts this app at /api, so routes have no /api prefix.
 """
 
-import os
 import logging
 from datetime import datetime
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
-from dotenv import load_dotenv
 
-# Load environment variables from .env file
-load_dotenv()
+from backend.config import get_settings
+
+settings = get_settings()
 
 # Configure logging
 logging.basicConfig(
-    level=os.getenv("LOG_LEVEL", "INFO"),
+    level=settings.LOG_LEVEL,
     format='ts=%(asctime)s level=%(levelname)s logger=%(name)s msg="%(message)s"',
     datefmt='%Y-%m-%d %H:%M:%S',
     encoding='utf-8',
@@ -39,7 +38,7 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[os.getenv("ALLOWED_ORIGIN", "*")],
+    allow_origins=settings.allowed_origins_list,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

@@ -6,10 +6,13 @@ Detects impersonation, doxxing, and smear campaigns.
 """
 
 import logging
-import os
 from typing import Dict, List, Any, Optional
 from duckduckgo_search import DDGS
 from apify_client import ApifyClient
+
+from backend.config import get_settings
+
+settings = get_settings()
 
 logger = logging.getLogger(__name__)
 
@@ -28,12 +31,12 @@ class PersonalWatchAgent:
     def __init__(self):
         """Initialize the Personal Watch Agent."""
         # Apify client for Twitter scraping
-        apify_token = os.getenv("APIFY_TOKEN")
+        apify_token = settings.APIFY_TOKEN or None
         if apify_token:
             self.apify_client = ApifyClient(apify_token)
         else:
             self.apify_client = None
-            logger.warning("APIFY_TOKEN not found - Twitter search will be disabled")
+            logger.warning("APIFY_TOKEN not configured — Twitter search will be disabled")
         
         logger.info("Personal Watch Agent initialized")
     

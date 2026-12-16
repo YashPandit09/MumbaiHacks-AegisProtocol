@@ -5,12 +5,15 @@ Supabase database operations for the misinformation detection system.
 Handles all CRUD operations for claims and evidence tables.
 """
 
-import os
 import logging
 from typing import Dict, Optional, List
 from supabase import create_client, Client
 import uuid
 from datetime import datetime
+
+from backend.config import get_settings
+
+settings = get_settings()
 
 # Configure logging
 logging.basicConfig(
@@ -21,18 +24,16 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 # Initialize Supabase client
-SUPABASE_URL = os.getenv("SUPABASE_URL")
-SUPABASE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY")
+SUPABASE_URL = settings.SUPABASE_URL
+SUPABASE_KEY = settings.SUPABASE_SERVICE_ROLE_KEY
 
-if not SUPABASE_URL or not SUPABASE_KEY:
-    logger.warning("[Database] Supabase credentials not found in environment variables")
-    logger.warning("[Database] Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY")
+if not settings.has_supabase:
+    logger.warning("[Database] Supabase credentials not configured")
     supabase: Optional[Client] = None
 else:
     try:
         supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
         logger.info("[Database] Supabase client initialized successfully")
-        logger.info(f"[Database] Connected to: {SUPABASE_URL}")
     except Exception as e:
         logger.error(f"[Database] Failed to initialize Supabase client: {str(e)}")
         supabase = None
@@ -177,13 +178,14 @@ def get_claim_by_id(claim_id: str) -> Optional[Dict]:
         raise Exception(error_msg)
 
 
-def update_claim_status(claim_id: str, status: str) -> Dict:
+def update_claim_status(claim_id: str, status: str, error: Optional[str] = None) -> Dict:
     """
     Update the status of a claim.
     
     Args:
         claim_id (str): Claim ID
         status (str): New status (pending, in_progress, completed, failed)
+        error (Optional[str]): Safe, user-readable error message (no stack traces)
     
     Returns:
         Dict: Updated claim row
@@ -201,12 +203,15 @@ def update_claim_status(claim_id: str, status: str) -> Dict:
             raise Exception(error_msg)
         row["status"] = status
         row["updated_at"] = datetime.utcnow().isoformat()
+        if error is not None:
+            row["error_message"] = error
         logger.info(f"[Database] [Memory] Claim {claim_id} status updated successfully")
         return row
     try:
-        response = supabase.table("claims").update({
-            "status": status
-        }).eq("id", claim_id).execute()
+        update_data: Dict[str, object] = {"status": status}
+        if error is not None:
+            update_data["error_message"] = error
+        response = supabase.table("claims").update(update_data).eq("id", claim_id).execute()
         if not response.data:
             error_msg = f"Failed to update claim {claim_id} - no data returned"
             logger.error(f"[Database] {error_msg}")

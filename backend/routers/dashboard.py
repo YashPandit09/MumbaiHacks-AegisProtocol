@@ -8,18 +8,19 @@ Endpoints (mounted under /api, no /api prefix here):
 
 import hashlib
 import logging
-import os
 import uuid
 from typing import Dict, Optional
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse
 
+from backend.config import get_settings
 from backend.services.dashboard_loader import (
     load_random_dashboard_claims,
     get_dashboard_claims_rotating,
 )
 from backend.agents.research_agent import ResearchAgent
 
+settings = get_settings()
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["dashboard"])
@@ -47,7 +48,7 @@ async def get_dashboard_claims(fresh: bool = False):
             logger.info("[API] Using rotating cache for dashboard claims")
             claims = get_dashboard_claims_rotating(
                 n=15,
-                ttl_seconds=int(os.getenv("DASHBOARD_TTL", "300")),
+                ttl_seconds=settings.DASHBOARD_TTL,
             )
         logger.info(f"[API] Loaded {len(claims)} dashboard claims")
         results = [
@@ -90,7 +91,7 @@ async def dashboard_debug():
     try:
         claims = get_dashboard_claims_rotating(
             n=15,
-            ttl_seconds=int(os.getenv("DASHBOARD_TTL", "300")),
+            ttl_seconds=settings.DASHBOARD_TTL,
         )
         sample_id = str(uuid.uuid4())
         first_claim = claims[0]["claim"] if claims else ""

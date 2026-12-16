@@ -8,7 +8,6 @@ Phase 1 Trending Agent ingestion logic:
 from __future__ import annotations
 
 import logging
-import os
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote_plus
 
@@ -17,6 +16,9 @@ import requests
 from bs4 import BeautifulSoup
 from apify_client import ApifyClient
 
+from backend.config import get_settings
+
+settings = get_settings()
 
 logger = logging.getLogger(__name__)
 
@@ -25,14 +27,14 @@ class TrendingAgent:
     """Fetches raw data for Bollywood assets from Apify and Google News."""
 
     def __init__(self, client: Optional[ApifyClient] = None) -> None:
-        token = os.getenv("APIFY_TOKEN")
+        token = settings.APIFY_TOKEN or None
         if client:
             self.client = client
         elif token:
             self.client = ApifyClient(token)
         else:
             self.client = None
-            logger.warning("APIFY_TOKEN missing — paparazzi fetches will be skipped.")
+            logger.warning("APIFY_TOKEN not configured — paparazzi fetches will be skipped.")
 
     # ------------------------------------------------------------------ #
     # Data sources

@@ -1,85 +1,56 @@
 """
 Investigator Agent
 
-This agent provides final verdict on claims using Google Gemini Pro for high reasoning.
+This agent provides final verdict on claims using Google Gemini for high reasoning.
 Phase 2: Returns dictionary responses only (no database integration yet).
 """
 
-import os
 import json
 import re
-from typing import Dict
+from typing import Dict, Optional
 import requests
-from dotenv import load_dotenv
-import os as _os
+
+from backend.config import get_settings
+
+settings = get_settings()
 
 
 class InvestigatorAgent:
     """
     Agent responsible for investigating claims and providing final verdicts.
-    Uses Gemini Pro for advanced reasoning and analysis.
+    Uses Gemini for advanced reasoning and analysis.
     """
-    
+
     def __init__(self):
         """
-        Initialize the Investigator Agent with Google Gemini Pro configuration.
-        
-        Uses API key priority:
-        1. GEMINI_API_KEY_2 (primary)
-        2. GEMINI_API_KEY (fallback)
+        Initialize the Investigator Agent with Google Gemini configuration.
+
+        Construction is cheap and side-effect free. No ValueError is raised
+        if no Gemini key is configured — callers must check `can_process()`
+        or handle the fallback at call time.
         """
         print("[InvestigatorAgent] Initializing Investigator Agent")
-        # Resolve and log the .env path we are actually loading
-        env_path = _os.path.abspath(
-            _os.path.join(_os.path.dirname(__file__), "..", "..", ".env")
-        )
-        print(f"[InvestigatorAgent] Loading .env from: {env_path}")
-        # Force-reload .env so updated keys are picked up even if process reused
-        load_dotenv(env_path, override=True)
-        
-        # Key priority with sanitization: GEMINI_API_KEY_2 → GEMINI_API_KEY_1 → GEMINI_API_KEY
-        def _clean(s: str | None) -> str:
-            if not s:
-                return ""
-            return s.strip().strip('"').strip("'")
-        raw_k2 = os.getenv("GEMINI_API_KEY_2")
-        raw_k1 = os.getenv("GEMINI_API_KEY_1")
-        raw_k = os.getenv("GEMINI_API_KEY")
-        print(
-            "[InvestigatorAgent] Env snapshot - "
-            f"GEMINI_API_KEY_2: {(_clean(raw_k2)[:10] + '...') if raw_k2 else 'None'}, "
-            f"GEMINI_API_KEY_1: {(_clean(raw_k1)[:10] + '...') if raw_k1 else 'None'}, "
-            f"GEMINI_API_KEY: {(_clean(raw_k)[:10] + '...') if raw_k else 'None'}"
-        )
+        # Use settings for key priority: GEMINI_API_KEY_2 → GEMINI_API_KEY_1 → GEMINI_API_KEY
+        keys = settings.gemini_keys
+        self.api_key: Optional[str] = keys[0] if keys else None
+        self.model_name = settings.GEMINI_MODEL
 
-        # Choose API key and model based on which env var is used:
-        # - GEMINI_API_KEY_* -> gemini-2.0-flash-lite (fast, cost-efficient)
-        api_key = None
-        if _clean(raw_k1):
-            api_key = _clean(raw_k1)
-            self.model_name = "gemini-2.0-flash-lite"
-        elif _clean(raw_k2):
-            api_key = _clean(raw_k2)
-            self.model_name = "gemini-2.0-flash-lite"
-        elif _clean(raw_k):
-            api_key = _clean(raw_k)
-            self.model_name = "gemini-2.0-flash-lite"
+        if self.api_key:
+            print(f"[InvestigatorAgent] Using API key: {self.api_key[:10]}...")
+            print(f"[InvestigatorAgent] Using model: {self.model_name}")
+        else:
+            print("[InvestigatorAgent] No Gemini API key configured — will return fallback data.")
 
-        if not api_key:
-            raise ValueError(
-                "[InvestigatorAgent] No API key found. Set GEMINI_API_KEY_1, GEMINI_API_KEY_2 or GEMINI_API_KEY"
-            )
-
-        # Store key for direct HTTP calls
-        self.api_key = api_key
-
-        print(f"[InvestigatorAgent] Using API key: {api_key[:10]}...")
-        print(f"[InvestigatorAgent] Using model: {self.model_name}")
+    def can_process(self) -> bool:
+        """Return True if a Gemini API key is available for live calls."""
+        return self.api_key is not None
 
     def _call_gemini(self, prompt: str) -> str:
         """
         Call Gemini text model via HTTP and return the first text candidate.
         """
+        if not self.api_key:
+            raise RuntimeError("Gemini API key not configured")
         print("[InvestigatorAgent] Calling Gemini via HTTP API...")
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model_name}:generateContent"
         headers = {"Content-Type": "application/json"}
@@ -99,73 +70,52 @@ class InvestigatorAgent:
         try:
             return data["candidates"][0]["content"]["parts"][0]["text"]
         except Exception:
+            # Fallback: return raw JSON string
             return json.dumps(data)
-        
-        print(f"[InvestigatorAgent] Configured with model: {self.model_name}")
-        print("[InvestigatorAgent] Initialization complete")
-    
+
     def _clean_json(self, text: str) -> str:
         """
         Clean JSON text by removing markdown code block wrappers.
-        
-        Removes:
-        - ```json and ```
-        - Leading/trailing whitespace
-        
-        Args:
-            text (str): Raw text potentially containing markdown wrappers
-        
-        Returns:
-            str: Cleaned and trimmed JSON text
         """
         print("[InvestigatorAgent] Cleaning JSON text...")
-        
+
         # Remove ```json and ``` markers
         cleaned = text.strip()
         cleaned = re.sub(r'^```json\s*', '', cleaned, flags=re.IGNORECASE)
         cleaned = re.sub(r'^```\s*', '', cleaned)
         cleaned = re.sub(r'\s*```$', '', cleaned)
-        
+
         # Trim whitespace
         cleaned = cleaned.strip()
-        
+
         print(f"[InvestigatorAgent] Cleaned text preview: {cleaned[:100]}...")
-        
+
         return cleaned
-    
+
     def investigate(self, claim_text: str, evidence_json: Dict) -> Dict:
         """
         Investigate a claim and provide a final verdict based on evidence.
-        
-        Uses Gemini Pro to analyze the claim and evidence, producing:
-        - verdict: True | False | Misleading | Unverified
-        - confidence: 0.0-1.0
-        - reasoning: short explanation
-        - severity: Low | Medium | High
-        
-        Args:
-            claim_text (str): The claim to investigate
-            evidence_json (Dict): Evidence gathered from ResearchAgent with keys:
-                                  supporting_evidence, refuting_evidence, 
-                                  overall_evidence_confidence
-        
-        Returns:
-            Dict: Final verdict with verdict, confidence, reasoning, and severity
         """
         print(f"[InvestigatorAgent] Investigating claim: {claim_text[:50]}...")
         print(f"[InvestigatorAgent] Evidence summary:")
         print(f"  - Supporting points: {len(evidence_json.get('supporting_evidence', []))}")
         print(f"  - Refuting points: {len(evidence_json.get('refuting_evidence', []))}")
         print(f"  - Evidence confidence: {evidence_json.get('overall_evidence_confidence', 'N/A')}")
-        
+
         # Fallback response for any failures
         fallback_response = {
             "verdict": "Unverified",
             "confidence": 0.5,
             "reasoning": "Unable to determine verdict due to insufficient or unclear evidence.",
-            "severity": "Medium"
+            "severity": "Medium",
         }
-        
+        if settings.DEMO_MODE:
+            fallback_response["demo"] = True
+
+        if not self.can_process():
+            print("[InvestigatorAgent] No Gemini key — returning fallback verdict")
+            return fallback_response
+
         try:
             # Construct the prompt for high-reasoning analysis
             prompt = f"""You are an expert fact-checker. Analyze the following claim and evidence, then provide a final verdict.
@@ -203,21 +153,21 @@ GUIDELINES:
 - reasoning = brief explanation in one sentence
 
 Return ONLY the JSON object, nothing else."""
-            
+
             print("[InvestigatorAgent] Sending investigation request to Gemini...")
 
             # Call Gemini API via HTTP
             raw_text = self._call_gemini(prompt)
-            
+
             print(f"[InvestigatorAgent] Received response ({len(raw_text)} characters)")
             print(f"[InvestigatorAgent] Raw response preview: {raw_text[:150]}...")
-            
+
             # Clean JSON
             cleaned_text = self._clean_json(raw_text)
-            
+
             # Parse JSON
             verdict_json = json.loads(cleaned_text)
-            
+
             # Validate required keys
             required_keys = ["verdict", "confidence", "reasoning", "severity"]
             for key in required_keys:
@@ -225,13 +175,13 @@ Return ONLY the JSON object, nothing else."""
                     print(f"[InvestigatorAgent] WARNING: Missing required key '{key}'")
                     print("[InvestigatorAgent] Returning fallback response")
                     return fallback_response
-            
+
             # Validate verdict value
             valid_verdicts = ["True", "False", "Misleading", "Unverified"]
             if verdict_json["verdict"] not in valid_verdicts:
                 print(f"[InvestigatorAgent] WARNING: Invalid verdict '{verdict_json['verdict']}'")
                 verdict_json["verdict"] = "Unverified"
-            
+
             # Validate and clamp confidence
             try:
                 confidence = float(verdict_json["confidence"])
@@ -239,54 +189,54 @@ Return ONLY the JSON object, nothing else."""
             except (ValueError, TypeError):
                 print("[InvestigatorAgent] WARNING: Invalid confidence value, using 0.5")
                 verdict_json["confidence"] = 0.5
-            
+
             # Validate severity
             valid_severities = ["Low", "Medium", "High"]
             if verdict_json["severity"] not in valid_severities:
                 print(f"[InvestigatorAgent] WARNING: Invalid severity '{verdict_json['severity']}'")
                 verdict_json["severity"] = "Medium"
-            
+
             # Ensure reasoning is a string
             if not isinstance(verdict_json["reasoning"], str):
                 verdict_json["reasoning"] = str(verdict_json["reasoning"])
-            
+
             print("[InvestigatorAgent] Investigation complete")
             print(f"[InvestigatorAgent] Verdict: {verdict_json['verdict']}")
             print(f"[InvestigatorAgent] Confidence: {verdict_json['confidence']}")
             print(f"[InvestigatorAgent] Severity: {verdict_json['severity']}")
             print(f"[InvestigatorAgent] Reasoning: {verdict_json['reasoning'][:80]}...")
-            
+
             return verdict_json
-            
+
         except json.JSONDecodeError as e:
             print(f"[InvestigatorAgent] ERROR: JSON parsing failed: {str(e)}")
             print(f"[InvestigatorAgent] Problematic text: {cleaned_text[:200]}...")
             print("[InvestigatorAgent] Returning fallback response")
             return fallback_response
-            
+
         except Exception as e:
             print(f"[InvestigatorAgent] ERROR during investigation: {str(e)}")
             print("[InvestigatorAgent] Returning fallback response")
             return fallback_response
-    
+
     def process(self, claim_text: str, evidence_json: Dict) -> Dict:
         """
         Process a claim investigation.
-        
+
         This is the main method that orchestrates the investigation workflow.
-        
+
         Args:
             claim_text (str): The claim to investigate
             evidence_json (Dict): Evidence from ResearchAgent
-        
+
         Returns:
             Dict: Final verdict with verdict, confidence, reasoning, and severity
         """
         print(f"[InvestigatorAgent] Processing investigation for: {claim_text[:50]}...")
-        
+
         # Call investigate to get the final verdict
         result = self.investigate(claim_text, evidence_json)
-        
+
         print("[InvestigatorAgent] Investigation processing complete")
-        
+
         return result

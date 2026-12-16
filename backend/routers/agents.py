@@ -9,7 +9,6 @@ Endpoints (mounted under /api, no /api prefix here):
 """
 
 import logging
-import os
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from typing import Dict, Optional
@@ -17,12 +16,14 @@ import requests
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+from backend.config import get_settings
 from backend.agents.scout_agent import ScoutAgent
 from backend.agents.trending_agent import TrendingAgent
 from backend.agents.personal_agent import process_personal_watch
 from backend.services.alerts import check_critical_threats
 from backend.services.intelligence import generate_defense
 
+settings = get_settings()
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["agents"])
@@ -58,6 +59,17 @@ async def trending_scan(request: TrendingScanRequest):
     Returns raw paparazzi + news data + critical alerts.
     """
     logger.info(f"[API] POST /trending/scan - asset={request.asset_name}")
+
+    # Fail safely if Gemini is not configured and we are not in demo mode
+    if not settings.has_gemini and not settings.DEMO_MODE:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "error": "Gemini API is not configured. Set GEMINI_API_KEY or enable DEMO_MODE.",
+                "code": "gemini_not_configured",
+            },
+        )
+
     try:
         agent = TrendingAgent()
         result = agent.scan(request.asset_name, request.identifiers)
@@ -153,6 +165,16 @@ async def analyze_stock_live(request: ScoutAnalyzeRequest):
     """
     logger.info(f"[API] POST /scout/analyze - ticker={request.ticker}")
 
+    # Fail safely if Yahoo Finance is not configured and we are not in demo mode
+    if not settings.has_yf and not settings.DEMO_MODE:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "error": "Yahoo Finance API is not configured. Set YF_API_KEY or enable DEMO_MODE.",
+                "code": "yf_not_configured",
+            },
+        )
+
     try:
         scout = ScoutAgent()
         trending = TrendingAgent()
@@ -166,7 +188,7 @@ async def analyze_stock_live(request: ScoutAnalyzeRequest):
             try:
                 url = f"https://yfapi.net/v8/finance/chart/{request.ticker}"
                 headers = {
-                    'X-API-KEY': os.getenv("YF_API_KEY", ""),
+                    'X-API-KEY': settings.YF_API_KEY or "",
                     'accept': 'application/json',
                 }
                 params = {
@@ -285,6 +307,16 @@ async def personal_watch_scan(request: PersonalScanRequest):
     """Trigger a Personal Watch scan for a VIP."""
     logger.info(f"[API] POST /personal/scan - VIP: {request.name}")
 
+    # Fail safely if Gemini is not configured and we are not in demo mode
+    if not settings.has_gemini and not settings.DEMO_MODE:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "error": "Gemini API is not configured. Set GEMINI_API_KEY or enable DEMO_MODE.",
+                "code": "gemini_not_configured",
+            },
+        )
+
     try:
         vip_profile = {
             "name": request.name,
@@ -309,6 +341,17 @@ async def personal_watch_scan(request: PersonalScanRequest):
 async def generate_defense_endpoint(request: DefenseRequest):
     """Generate a PR defense statement using Gemini."""
     logger.info(f"[API] POST /defense/generate")
+
+    # Fail safely if Gemini is not configured and we are not in demo mode
+    if not settings.has_gemini and not settings.DEMO_MODE:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "error": "Gemini API is not configured. Set GEMINI_API_KEY or enable DEMO_MODE.",
+                "code": "gemini_not_configured",
+            },
+        )
+
     try:
         statement = generate_defense(request.rumor_text)
         return {"defense_statement": statement}

@@ -5,13 +5,14 @@ This agent is responsible for researching claims using Google Gemini API.
 Phase 2: Returns dictionary responses only (no database integration yet).
 """
 
-import os
 import json
 import re
-from typing import Dict, List
+from typing import Dict, List, Optional
 import requests
-from dotenv import load_dotenv
-import os as _os
+
+from backend.config import get_settings
+
+settings = get_settings()
 
 
 class ResearchAgent:
@@ -19,60 +20,59 @@ class ResearchAgent:
     Agent responsible for researching claims using Google Gemini AI.
     Gathers evidence supporting and refuting claims.
     """
-    
+
     def __init__(self):
         """
         Initialize the Research Agent with Google Gemini configuration.
-        
-        Uses API key priority:
-        1. GEMINI_API_KEY_2 (primary)
-        2. GEMINI_API_KEY_1 (fallback)
-        3. GEMINI_API_KEY (fallback)
+
+        Construction is cheap and side-effect free. No ValueError is raised
+        if no Gemini key is configured — callers must check `can_process()`
+        or handle the fallback at call time.
         """
         print("[ResearchAgent] Initializing Research Agent")
-        # Resolve and log the .env path we are actually loading
-        env_path = _os.path.abspath(
-            _os.path.join(_os.path.dirname(__file__), "..", "..", ".env")
-        )
-        print(f"[ResearchAgent] Loading .env from: {env_path}")
-        # Force-reload .env so updated keys are picked up even if process reused
-        load_dotenv(env_path, override=True)
-        
-        # Key priority with sanitization: GEMINI_API_KEY_2 → GEMINI_API_KEY_1 → GEMINI_API_KEY
-        def _clean(s: str | None) -> str:
-            if not s:
-                return ""
-            return s.strip().strip('"').strip("'")
-        raw_k2 = os.getenv("GEMINI_API_KEY_2")
-        raw_k1 = os.getenv("GEMINI_API_KEY_1")
-        raw_k = os.getenv("GEMINI_API_KEY")
+        # Use settings for key priority: GEMINI_API_KEY_2 → GEMINI_API_KEY_1 → GEMINI_API_KEY
+        keys = settings.gemini_keys
+        self.api_key: Optional[str] = keys[0] if keys else None
+        self.model_name = settings.GEMINI_MODEL
 
-        print(
-            "[ResearchAgent] Env snapshot - "
-            f"GEMINI_API_KEY_2: {(_clean(raw_k2)[:10] + '...') if raw_k2 else 'None'}, "
-            f"GEMINI_API_KEY_1: {(_clean(raw_k1)[:10] + '...') if raw_k1 else 'None'}, "
-            f"GEMINI_API_KEY: {(_clean(raw_k)[:10] + '...') if raw_k else 'None'}"
-        )
+        if self.api_key:
+            print(f"[ResearchAgent] Using API key: {self.api_key[:10]}...")
+            print(f"[ResearchAgent] Using model: {self.model_name}")
+        else:
+            print("[ResearchAgent] No Gemini API key configured — will return fallback data.")
 
-        # Choose API key and model based on which env var is used:
-        # - GEMINI_API_KEY_* -> gemini-2.0-flash-lite (fast, cost-efficient)
-        api_key = None
-        if _clean(raw_k1):
-            api_key = _clean(raw_k1)
-            self.model_name = "gemini-2.0-flash-lite"
-        elif _clean(raw_k2):
-            api_key = _clean(raw_k2)
-            self.model_name = "gemini-2.0-flash-lite"
-        elif _clean(raw_k):
-            api_key = _clean(raw_k)
-            self.model_name = "gemini-2.0-flash-lite"
+    def can_process(self) -> bool:
+        """Return True if a Gemini API key is available for live calls."""
+        return self.api_key is not None
 
-        if not api_key:
-            raise ValueError(
-                "[ResearchAgent] No API key found. Set GEMINI_API_KEY_1, GEMINI_API_KEY_2 or GEMINI_API_KEY"
-            )
-
-        # Store key for direct HTTP calls
+    def _call_gemini(self, prompt: str) -> str:
+        """
+        Call Gemini text model via HTTP and return the first text candidate.
+        """
+        if not self.api_key:
+            raise RuntimeError("Gemini API key not configured")
+        print("[ResearchAgent] Calling Gemini via HTTP API...")
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model_name}:generateContent"
+        headers = {"Content-Type": "application/json"}
+        payload = {
+            "contents": [
+                {
+                    "parts": [
+                        {"text": prompt}
+                    ]
+                }
+            ]
+        }
+        params = {"key": self.api_key}
+        resp = requests.post(url, headers=headers, params=params, json=payload, timeout=30)
+        resp.raise_for_status()
+        data = resp.json()
+        # Extract first text response safely
+        try:
+            return data["candidates"][0]["content"]["parts"][0]["text"]
+        except Exception:
+            # Fallback: return raw JSON string
+            return json.dumps(data)
         self.api_key = api_key
 
         print(f"[ResearchAgent] Using API key: {api_key[:10]}...")
@@ -120,6 +120,17 @@ class ResearchAgent:
         """
         print(f"[ResearchAgent] Gathering evidence for claim: {claim_text[:50]}...")
         
+        if not self.can_process():
+            print("[ResearchAgent] No Gemini key — returning fallback evidence JSON")
+            fallback = {
+                "supporting_evidence": [],
+                "refuting_evidence": [],
+                "overall_evidence_confidence": 0.5,
+            }
+            if settings.DEMO_MODE:
+                fallback["demo"] = True
+            return json.dumps(fallback)
+
         # Construct the prompt
         prompt = f"""Search and summarize evidence supporting and refuting this claim:
 
@@ -272,19 +283,27 @@ Provide at least 2-3 evidence points for each category if available."""
             print("[ResearchAgent] Returning fallback response")
             
             # Return safe fallback
-            return {
+            fallback = {
                 "supporting_evidence": [],
                 "refuting_evidence": [],
-                "overall_evidence_confidence": 0.5
+                "overall_evidence_confidence": 0.5,
             }
+            if settings.DEMO_MODE:
+                fallback["demo"] = True
+            return fallback
 
     async def generate_dashboard_explanation(self, claim_text: str, label: str) -> Dict:
         print(f"[ResearchAgent] Generating dashboard explanation for: {claim_text[:50]}...")
         fallback = {
             "explanation": "Short explanation unavailable.",
-            "evidence_url": ""
+            "evidence_url": "",
         }
+        if settings.DEMO_MODE:
+            fallback["demo"] = True
         try:
+            if not self.can_process():
+                print("[ResearchAgent] No Gemini key — returning fallback explanation")
+                return fallback
             prompt = f"""You are assisting a dashboard that displays claims and their labels.
 
 CLAIM:

@@ -8,14 +8,13 @@ using volatility analysis and linear regression forecasting.
 import numpy as np
 import requests
 import logging
-import os
 import json
 from datetime import datetime
 from typing import Dict, List, Optional, Tuple
-from dotenv import load_dotenv
 
-# Load environment variables from .env file
-load_dotenv()
+from backend.config import get_settings
+
+settings = get_settings()
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -35,12 +34,12 @@ class ScoutAgent:
     
     def __init__(self):
         """Initialize the Scout Agent with API configuration."""
-        self.api_key = os.getenv("YF_API_KEY", "")
+        self.api_key = settings.YF_API_KEY or ""
         # Use yfapi.net (paid service) instead of direct Yahoo Finance
         self.base_url = "https://yfapi.net"
         
         if not self.api_key:
-            logger.warning("YF_API_KEY not found in environment variables")
+            logger.warning("YF_API_KEY not configured — Scout will return degraded data")
         else:
             logger.info(f"Scout Agent initialized with yfapi.net")
     
