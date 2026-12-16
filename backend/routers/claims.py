@@ -11,10 +11,12 @@ from typing import Dict, Optional
 from fastapi import APIRouter, BackgroundTasks, HTTPException
 from pydantic import BaseModel
 
+from backend.config import get_settings
 from backend.agents.claim_ingestion_agent import ClaimIngestionAgent
 from backend.db import database as db
 from backend.workers.claim_worker import process_claim
 
+settings = get_settings()
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["claims"])
@@ -58,6 +60,16 @@ async def submit_claim(request: ClaimSubmitRequest, background_tasks: Background
     5. Returns claim_id and status immediately
     """
     logger.info(f"[API] POST /claims/submit - Claim: {request.claim_text[:50]}...")
+
+    # Fail safely if Gemini is not configured and we are not in demo mode
+    if not settings.has_gemini and not settings.DEMO_MODE:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "error": "Gemini API is not configured. Set GEMINI_API_KEY or enable DEMO_MODE.",
+                "code": "gemini_not_configured",
+            },
+        )
 
     try:
         claim_ingestion_agent = get_claim_ingestion_agent()
@@ -135,6 +147,7 @@ async def get_claim_status(claim_id: str):
             "confidence": claim.get("confidence"),
             "severity": claim.get("severity"),
             "reasoning": claim.get("reasoning"),
+            "error_message": claim.get("error_message"),
             "evidence": evidence_list,
             "created_at": claim.get("created_at"),
             "updated_at": claim.get("updated_at"),
