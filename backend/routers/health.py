@@ -34,8 +34,8 @@ async def readyz():
     deps = {
         "gemini": "configured" if settings.has_gemini else "missing",
         "supabase": "configured" if settings.has_supabase else "missing",
-        "yf_api": "configured" if settings.has_yf else "missing",
         "apify": "configured" if settings.has_apify else "missing",
+        "admin_api_key": "configured" if settings.has_admin_key else "missing",
     }
 
     # Core path is healthy if we have Gemini or DEMO_MODE

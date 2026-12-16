@@ -12,12 +12,11 @@ import logging
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from typing import Dict, Optional
-import requests
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from backend.config import get_settings
-from backend.agents.scout_agent import ScoutAgent
+from backend.agents.scout_agent import ScoutAgent, MarketDataUnavailable
 from backend.agents.trending_agent import TrendingAgent
 from backend.agents.personal_agent import process_personal_watch
 from backend.services.alerts import check_critical_threats
@@ -165,13 +164,13 @@ async def analyze_stock_live(request: ScoutAnalyzeRequest):
     """
     logger.info(f"[API] POST /scout/analyze - ticker={request.ticker}")
 
-    # Fail safely if Yahoo Finance is not configured and we are not in demo mode
-    if not settings.has_yf and not settings.DEMO_MODE:
+    # Fail safely if ADMIN API key is not configured and we are not in demo mode
+    if not settings.has_admin_key and not settings.DEMO_MODE:
         raise HTTPException(
             status_code=503,
             detail={
-                "error": "Yahoo Finance API is not configured. Set YF_API_KEY or enable DEMO_MODE.",
-                "code": "yf_not_configured",
+                "error": "Admin API key is not configured. Set ADMIN_API_KEY or enable DEMO_MODE.",
+                "code": "admin_not_configured",
             },
         )
 
@@ -179,63 +178,25 @@ async def analyze_stock_live(request: ScoutAnalyzeRequest):
         scout = ScoutAgent()
         trending = TrendingAgent()
 
-        # Get stock data
+        # Get stock data (async, with timeout)
         logger.info(f"Fetching stock data for {request.ticker}")
-        stock_data = scout.check_stock_impact(request.ticker)
+        stock_data = await scout.check_stock_impact(request.ticker)
 
         if not stock_data:
             logger.warning(f"No stock data returned for {request.ticker}")
-            try:
-                url = f"https://yfapi.net/v8/finance/chart/{request.ticker}"
-                headers = {
-                    'X-API-KEY': settings.YF_API_KEY or "",
-                    'accept': 'application/json',
-                }
-                params = {
-                    'range': '5d',
-                    'interval': '1d',
-                    'indicators': 'quote',
-                    'includeTimestamps': 'true',
-                }
-                r = requests.get(url, headers=headers, params=params, timeout=10)
-                last_price = 0.0
-                drop = 0.0
-                if r.status_code == 200:
-                    d = r.json()
-                    rr = d.get('chart', {}).get('result', [])
-                    if rr:
-                        q = rr[0].get('indicators', {}).get('quote', [])
-                        closes = [
-                            p for p in (q[0].get('close', []) if q else [])
-                            if p is not None
-                        ]
-                        if closes:
-                            last_price = float(closes[-1])
-                            if len(closes) >= 2:
-                                first = float(closes[-2])
-                                if first != 0:
-                                    drop = ((last_price - first) / first) * 100.0
-                stock_data = {
-                    "ticker": request.ticker,
-                    "current_price": round(last_price, 2),
-                    "drop_percent": round(drop, 2),
-                    "z_score": 0,
-                    "is_crashing": False,
-                }
-            except Exception as e:
-                logger.warning(f"Fallback daily close failed: {e}")
-                stock_data = {
-                    "ticker": request.ticker,
-                    "current_price": 0,
-                    "drop_percent": 0,
-                    "z_score": 0,
-                    "is_crashing": False,
-                    "error": "Market closed or invalid ticker",
-                }
+            stock_data = {
+                "ticker": request.ticker,
+                "current_price": 0,
+                "drop_percent": 0,
+                "z_score": 0,
+                "is_crashing": False,
+                "error": "Market closed or invalid ticker",
+            }
+
         if not stock_data.get("current_price"):
             try:
                 us_ticker = "AAPL"
-                us_stock = scout.check_stock_impact(us_ticker)
+                us_stock = await scout.check_stock_impact(us_ticker)
                 if us_stock and us_stock.get("current_price"):
                     stock_data = {
                         "ticker": request.ticker,
@@ -249,10 +210,10 @@ async def analyze_stock_live(request: ScoutAnalyzeRequest):
                 pass
 
         # Get company name from ticker
-        if '.NS' in request.ticker:
-            company_name = request.ticker.replace('.NS', '')
-        elif '.BO' in request.ticker:
-            company_name = request.ticker.replace('.BO', '')
+        if ".NS" in request.ticker:
+            company_name = request.ticker.replace(".NS", "")
+        elif ".BO" in request.ticker:
+            company_name = request.ticker.replace(".BO", "")
         else:
             company_name = request.ticker
 
@@ -297,6 +258,16 @@ async def analyze_stock_live(request: ScoutAnalyzeRequest):
         logger.info(f"[API] Scout analysis complete for {request.ticker}")
         return result
 
+    except MarketDataUnavailable as e:
+        logger.error(f"[API] Market data unavailable: {e}")
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "error": "Market data unavailable",
+                "code": "market_data_unavailable",
+                "message": str(e),
+            },
+        )
     except Exception as e:
         logger.error(f"[API] Error in scout analysis: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Analysis failed: {str(e)}")
