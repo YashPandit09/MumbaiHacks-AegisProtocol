@@ -68,6 +68,7 @@ under `/api`, so route paths below include the `/api` prefix as seen by clients.
 ### Health
 
 - `GET /api/healthz` → Healthz
+- `GET /api/readyz` → Readyz
 
 ### War_Room
 
