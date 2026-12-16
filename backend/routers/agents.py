@@ -81,6 +81,8 @@ async def trending_scan(request: TrendingScanRequest):
             logger.error(f"[API] Critical threats check failed: {e}")
             alerts = []
         result["alerts"] = alerts
+        if settings.DEMO_MODE and not settings.has_llm:
+            result["demo"] = True
 
         return result
     except LLMError:
@@ -302,6 +304,8 @@ async def personal_watch_scan(request: PersonalScanRequest):
             f"[API] Scan complete: {results.get('total_mentions', 0)} mentions, "
             f"{results.get('high_risk_count', 0)} high-risk"
         )
+        if settings.DEMO_MODE and not settings.has_llm:
+            results["demo"] = True
         return results
 
     except LLMError:
@@ -328,7 +332,10 @@ async def generate_defense_endpoint(request: DefenseRequest):
 
     try:
         statement = await generate_defense_async(request.rumor_text)
-        return {"defense_statement": statement}
+        resp = {"defense_statement": statement}
+        if settings.DEMO_MODE and not settings.has_llm:
+            resp["demo"] = True
+        return resp
     except LLMError:
         raise
     except Exception as e:

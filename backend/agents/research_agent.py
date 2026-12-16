@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 
 from backend.config import get_settings
 from backend.services.claim_pipeline import verify_claim_grounded
-from backend.services.llm_client import LLMError, generate_json
+from backend.services.llm_client import LLMError, LLMNotConfigured, generate_json
 from backend.services.search_client import SearchResult, SearchUnavailable, get_search_provider
 
 settings = get_settings()
@@ -54,15 +54,16 @@ class ResearchAgent:
             "grounded": False,
             "sources_count": 0,
         }
-        if settings.DEMO_MODE and not self.can_process():
-            fallback["demo"] = True
-            fallback["explanation"] = (
-                f"[DEMO] Claim labeled '{label}'. Enable live LLM + search keys for grounded analysis."
-            )
-            return fallback
-
         if not self.can_process():
-            return fallback
+            if settings.DEMO_MODE:
+                fallback["demo"] = True
+                fallback["explanation"] = (
+                    f"[DEMO] Claim labeled '{label}'. Enable live LLM + search keys for grounded analysis."
+                )
+                return fallback
+            raise LLMNotConfigured(
+                "LLM API is not configured. Set LLM_API_KEY or enable DEMO_MODE."
+            )
 
         provider = get_search_provider()
         retrieved: List[SearchResult] = []

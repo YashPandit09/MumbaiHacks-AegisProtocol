@@ -33,6 +33,7 @@ class ClaimSubmitResponse(BaseModel):
     claim_id: str
     status: str
     is_new: bool
+    demo: Optional[bool] = None
 
 
 # Lazy-loaded agent instances
@@ -124,6 +125,7 @@ async def submit_claim(request: ClaimSubmitRequest, background_tasks: Background
             claim_id=claim_id,
             status="pending",
             is_new=True,
+            demo=True if (settings.DEMO_MODE and not settings.has_llm) else None,
         )
 
     except Exception as e:

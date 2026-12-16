@@ -33,7 +33,9 @@ from openai import (
     APIStatusError,
     APITimeoutError,
     AsyncOpenAI,
+    AuthenticationError,
     BadRequestError,
+    PermissionDeniedError,
     RateLimitError,
 )
 from pydantic import BaseModel, ValidationError
@@ -69,6 +71,13 @@ class LLMNotConfigured(LLMError):
 
     status_code = 503
     error_code = "llm_not_configured"
+
+
+class LLMAuthError(LLMError):
+    """Raised when the LLM provider rejects the API key (401/403)."""
+
+    status_code = 503
+    error_code = "llm_auth_failed"
 
 
 class LLMRateLimited(LLMError):
@@ -258,6 +267,17 @@ async def _call_once_with_retries(
             }
             return content, attempts, usage, active_format
 
+        except (AuthenticationError, PermissionDeniedError) as exc:
+            status = getattr(exc, "status_code", 401)
+            logger.error(
+                "LLM authentication failed (status=%s, model=%s) — LLM_API_KEY is invalid or revoked",
+                status,
+                model,
+            )
+            raise LLMAuthError(
+                "LLM provider rejected the API key. Verify LLM_API_KEY is valid and active."
+            ) from exc
+
         except BadRequestError as exc:
             if (
                 active_format is not None
@@ -343,6 +363,15 @@ async def _call_once_with_retries(
                 delay = (0.5 * (2 ** (attempts - 1))) + random.uniform(0.0, 0.25)
                 await asyncio.sleep(delay)
                 continue
+            if exc.status_code in (401, 403):
+                logger.error(
+                    "LLM authentication failed (status=%s, model=%s) — LLM_API_KEY is invalid or revoked",
+                    exc.status_code,
+                    model,
+                )
+                raise LLMAuthError(
+                    "LLM provider rejected the API key. Verify LLM_API_KEY is valid and active."
+                ) from exc
             if exc.status_code == 429:
                 raise LLMRateLimited(f"LLM rate limited: {exc}") from exc
             raise LLMResponseError(f"LLM API error ({exc.status_code}): {exc}") from exc
@@ -399,6 +428,9 @@ async def _run_with_fallback(
                 usage["total_tokens"],
             )
             return content, primary_model, total_attempts, usage, eff_fmt
+
+        except (LLMAuthError, LLMNotConfigured):
+            raise
 
         except LLMError as primary_err:
             if not fallback_model or fallback_model == primary_model:
@@ -569,6 +601,14 @@ async def list_models(*, client: Optional[AsyncOpenAI] = None) -> List[str]:
         resp = await active_client.models.list()
         data = getattr(resp, "data", []) or []
         return sorted(str(getattr(m, "id", "")) for m in data if getattr(m, "id", None))
+    except (AuthenticationError, PermissionDeniedError) as exc:
+        logger.error(
+            "LLM authentication failed while listing models (status=%s) — LLM_API_KEY is invalid or revoked",
+            getattr(exc, "status_code", 401),
+        )
+        raise LLMAuthError(
+            "LLM provider rejected the API key. Verify LLM_API_KEY is valid and active."
+        ) from exc
     except APITimeoutError as exc:
         raise LLMTimeout(f"Timed out listing models: {exc}") from exc
     except RateLimitError as exc:

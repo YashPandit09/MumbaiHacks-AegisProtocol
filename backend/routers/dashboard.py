@@ -125,13 +125,16 @@ async def explain_claim(request: Dict):
     try:
         agent = get_research_agent()
         result = await agent.generate_dashboard_explanation(claim_text, verdict)
-        return {
+        payload = {
             "explanation": result.get("explanation", "Explanation unavailable."),
             "evidence_url": result.get("evidence_url", ""),
             "evidence": result.get("evidence", []),
             "grounded": bool(result.get("grounded", False)),
             "sources_count": int(result.get("sources_count", 0)),
         }
+        if result.get("demo"):
+            payload["demo"] = True
+        return payload
     except LLMError:
         raise
     except Exception as e:

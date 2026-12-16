@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from openai import APITimeoutError, BadRequestError, RateLimitError
+from openai import APITimeoutError, AuthenticationError, BadRequestError, PermissionDeniedError, RateLimitError
 from pydantic import BaseModel
 
 from backend.config import Settings
@@ -228,3 +228,57 @@ async def test_fallback_model_used_after_retries(monkeypatch, fake_llm_factory):
     # Reasoning model handling: no temperature, generous max_completion_tokens
     assert "temperature" not in fake.calls[0]
     assert fake.calls[0]["max_completion_tokens"] >= 2048
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status_code", [401, 403])
+async def test_401_403_raises_llm_auth_error_logs_operator_and_503_in_router(
+    monkeypatch, caplog, fake_llm_factory, status_code
+):
+    """401/403 maps to LLMAuthError -> HTTP 503 llm_auth_failed and logs safely without key."""
+    secret_key = "gsk_supersecretkeyvalue1234567890"
+    monkeypatch.setattr(
+        llm_client,
+        "get_settings",
+        lambda: Settings(_env_file=None, LLM_API_KEY=secret_key),
+    )
+
+    req = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
+    resp = httpx.Response(status_code, request=req)
+    exc = (
+        AuthenticationError("Invalid API key", response=resp, body=None)
+        if status_code == 401
+        else PermissionDeniedError("Revoked key", response=resp, body=None)
+    )
+    fake = fake_llm_factory([exc])
+
+    with caplog.at_level("ERROR"):
+        with pytest.raises(llm_client.LLMAuthError) as exc_info:
+            await llm_client.generate_text("hello", client=fake)
+
+    assert exc_info.value.status_code == 503
+    assert exc_info.value.error_code == "llm_auth_failed"
+    # Must fail fast without retrying or falling back
+    assert len(fake.calls) == 1
+    log_text = "\n".join(r.getMessage() for r in caplog.records)
+    assert "LLM_API_KEY is invalid or revoked" in log_text
+    assert secret_key not in log_text
+
+    # Router mapping -> 503 {"detail": {"code": "llm_auth_failed", ...}}
+    from main import app
+    from backend.routers import agents as agents_router
+
+    monkeypatch.setattr(
+        agents_router,
+        "settings",
+        Settings(_env_file=None, LLM_API_KEY=secret_key),
+    )
+
+    async def raise_auth(_):
+        raise llm_client.LLMAuthError("LLM provider rejected the API key.")
+
+    monkeypatch.setattr(agents_router, "generate_defense_async", raise_auth)
+    client = TestClient(app)
+    http_resp = client.post("/api/defense/generate", json={"rumor_text": "test"})
+    assert http_resp.status_code == 503
+    assert http_resp.json()["detail"]["code"] == "llm_auth_failed"

@@ -97,6 +97,19 @@ SUPABASE_SERVICE_ROLE_KEY=your_key
 
 ---
 
+## LLM & Validation Error Codes
+
+| HTTP Status | `detail.code` | Meaning |
+|---|---|---|
+| `422` | `claim_too_long` | Claim text exceeds `MAX_CLAIM_CHARS` |
+| `429` | `llm_rate_limited` | LLM provider rate limited after retries |
+| `502` | `llm_response_error` | LLM returned invalid JSON or unusable response after repair retry |
+| `503` | `llm_not_configured` | `LLM_API_KEY` is missing/placeholder and `DEMO_MODE=false` |
+| `503` | `llm_auth_failed` | `LLM_API_KEY` was rejected (HTTP 401/403) by the LLM provider |
+| `504` | `llm_timeout` | LLM provider timed out after retries |
+
+---
+
 ## Quick Start
 
 ```bash
