@@ -61,6 +61,17 @@ async def submit_claim(request: ClaimSubmitRequest, background_tasks: Background
     """
     logger.info(f"[API] POST /claims/submit - Claim: {request.claim_text[:50]}...")
 
+    # Enforce MAX_CLAIM_CHARS -> 422
+    max_chars = settings.MAX_CLAIM_CHARS
+    if len(request.claim_text or "") > max_chars:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error": f"Claim exceeds maximum length of {max_chars} characters.",
+                "code": "claim_too_long",
+            },
+        )
+
     # Fail safely if LLM is not configured and we are not in demo mode
     if not settings.has_llm and not settings.DEMO_MODE:
         raise HTTPException(
@@ -147,6 +158,8 @@ async def get_claim_status(claim_id: str):
             "confidence": claim.get("confidence"),
             "severity": claim.get("severity"),
             "reasoning": claim.get("reasoning"),
+            "grounded": bool(claim.get("grounded", False)),
+            "search_provider": claim.get("search_provider"),
             "error_message": claim.get("error_message"),
             "evidence": evidence_list,
             "created_at": claim.get("created_at"),

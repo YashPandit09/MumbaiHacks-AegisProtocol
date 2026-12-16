@@ -224,12 +224,39 @@ def update_claim_status(claim_id: str, status: str, error: Optional[str] = None)
         raise Exception(error_msg)
 
 
+# One-time warning flags for missing optional schema columns in Supabase
+_missing_evidence_cols_warned = False
+_missing_claim_cols_warned = False
+
+
+def _to_db_stance(stance: Optional[str]) -> str:
+    """Translate canonical stance ('supporting'/'refuting'/'neutral') for DB schema."""
+    s = (stance or "neutral").lower()
+    if s in ("supporting", "support"):
+        return "support"
+    if s in ("refuting", "refute"):
+        return "refute"
+    return "neutral"
+
+
+def _from_db_stance(stance: Optional[str]) -> str:
+    """Translate DB stance ('support'/'refute'/'neutral') to canonical stance."""
+    s = (stance or "neutral").lower()
+    if s in ("support", "supporting"):
+        return "supporting"
+    if s in ("refute", "refuting"):
+        return "refuting"
+    return "neutral"
+
+
 def update_claim_final_result(
     claim_id: str,
     verdict: str,
     confidence: float,
     severity: str,
-    reasoning: str
+    reasoning: str,
+    search_provider: Optional[str] = None,
+    grounded: Optional[bool] = None,
 ) -> Dict:
     """
     Update a claim with final investigation results.
@@ -240,6 +267,8 @@ def update_claim_final_result(
         confidence (float): Confidence score (0.0 to 1.0)
         severity (str): Severity level (Low, Medium, High)
         reasoning (str): Explanation for the verdict
+        search_provider (Optional[str]): Active search provider used for grounding
+        grounded (Optional[bool]): Whether the verdict is grounded in retrieved sources
     
     Returns:
         Dict: Updated claim row
@@ -247,6 +276,7 @@ def update_claim_final_result(
     Raises:
         Exception: If database operation fails
     """
+    global _missing_claim_cols_warned
     logger.info(f"[Database] Updating claim {claim_id} with final results")
     logger.info(f"[Database] Verdict: {verdict}, Confidence: {confidence}, Severity: {severity}")
     
@@ -260,18 +290,40 @@ def update_claim_final_result(
         row["confidence"] = confidence
         row["severity"] = severity
         row["reasoning"] = reasoning
+        if search_provider is not None:
+            row["search_provider"] = search_provider
+        if grounded is not None:
+            row["grounded"] = grounded
         row["status"] = "completed"
         row["updated_at"] = datetime.utcnow().isoformat()
         logger.info(f"[Database] [Memory] Claim {claim_id} updated with final results successfully")
         return row
+    payload = {
+        "verdict": verdict,
+        "confidence": confidence,
+        "severity": severity,
+        "reasoning": reasoning,
+        "status": "completed",
+    }
+    if search_provider is not None:
+        payload["search_provider"] = search_provider
+    if grounded is not None:
+        payload["grounded"] = grounded
     try:
-        response = supabase.table("claims").update({
-            "verdict": verdict,
-            "confidence": confidence,
-            "severity": severity,
-            "reasoning": reasoning,
-            "status": "completed"
-        }).eq("id", claim_id).execute()
+        try:
+            response = supabase.table("claims").update(payload).eq("id", claim_id).execute()
+        except Exception as col_err:
+            if ("search_provider" in payload or "grounded" in payload) and (
+                "column" in str(col_err).lower() or "schema" in str(col_err).lower()
+            ):
+                if not _missing_claim_cols_warned:
+                    logger.warning(f"[Database] claims optional columns missing ({col_err}) — storing without them")
+                    _missing_claim_cols_warned = True
+                payload.pop("search_provider", None)
+                payload.pop("grounded", None)
+                response = supabase.table("claims").update(payload).eq("id", claim_id).execute()
+            else:
+                raise
         if not response.data:
             error_msg = f"Failed to update claim {claim_id} with final results - no data returned"
             logger.error(f"[Database] {error_msg}")
@@ -295,16 +347,17 @@ def insert_evidence_bulk(
     (SQLAlchemy + Alembic migration) can swap the implementation without
     changing callers.
 
+    Tolerates missing optional columns (domain, title, source_url) in Supabase:
+    logs once and stores what the table supports.
+
     Args:
         claim_id: Claim ID this evidence is associated with
-        items: List of dicts with keys: source_url, summary, stance
+        items: List of dicts with keys: source_url, domain, title, summary, stance
 
     Returns:
         List[Dict]: The inserted evidence rows
-
-    Raises:
-        Exception: If database operation fails
     """
+    global _missing_evidence_cols_warned
     logger.info(f"[Database] Inserting {len(items)} evidence items for claim: {claim_id}")
 
     if not supabase:
@@ -313,9 +366,11 @@ def insert_evidence_bulk(
             ev = {
                 "id": str(uuid.uuid4()),
                 "claim_id": claim_id,
-                "source_url": item.get("source_url", ""),
+                "source_url": item.get("source_url") or "",
+                "domain": item.get("domain") or "",
+                "title": item.get("title") or "",
                 "summary": item.get("summary", ""),
-                "stance": item.get("stance", "neutral"),
+                "stance": _from_db_stance(item.get("stance")),
                 "created_at": datetime.utcnow().isoformat(),
             }
             _mem_evidence.setdefault(claim_id, []).append(ev)
@@ -325,29 +380,48 @@ def insert_evidence_bulk(
 
     inserted: List[Dict] = []
     for item in items:
-        stance_value = item.get("stance", "neutral")
-        if stance_value == "supporting":
-            stance_value = "support"
-        elif stance_value == "refuting":
-            stance_value = "refute"
-        elif stance_value not in ("support", "refute", "neutral"):
-            stance_value = "neutral"
-        data = {
+        stance_value = _to_db_stance(item.get("stance"))
+
+        full_data = {
             "claim_id": claim_id,
-            "source_url": item.get("source_url", "") or "",
+            "source_url": item.get("source_url") or "",
+            "domain": item.get("domain") or "",
+            "title": item.get("title") or "",
             "summary": item.get("summary", ""),
             "stance": stance_value,
         }
         try:
-            response = supabase.table("evidence").insert(data).execute()
+            response = supabase.table("evidence").insert(full_data).execute()
             if response.data:
                 inserted.append(response.data[0])
         except Exception as e:
-            # Tolerate missing columns (e.g. source_url/domain/title not yet in schema)
-            # Log once and continue with remaining items
-            error_msg = f"Error inserting evidence item: {str(e)}"
-            logger.warning(f"[Database] {error_msg} — continuing with remaining items")
-            continue
+            if not _missing_evidence_cols_warned:
+                logger.warning(
+                    f"[Database] Evidence insert hit schema mismatch ({e}) — "
+                    "falling back to core columns"
+                )
+                _missing_evidence_cols_warned = True
+            # Fallback 1: core columns with source_url
+            for fallback_data in (
+                {
+                    "claim_id": claim_id,
+                    "source_url": item.get("source_url") or "",
+                    "summary": item.get("summary", ""),
+                    "stance": stance_value,
+                },
+                {
+                    "claim_id": claim_id,
+                    "summary": item.get("summary", ""),
+                    "stance": stance_value,
+                },
+            ):
+                try:
+                    response = supabase.table("evidence").insert(fallback_data).execute()
+                    if response.data:
+                        inserted.append(response.data[0])
+                    break
+                except Exception:
+                    continue
 
     logger.info(f"[Database] Inserted {len(inserted)}/{len(items)} evidence items for claim {claim_id}")
     return inserted
@@ -435,11 +509,12 @@ def get_evidence_by_claim_id(claim_id: str) -> List[Dict]:
     if not supabase:
         items = _mem_evidence.get(claim_id, [])
         logger.info(f"[Database] [Memory] Found {len(items)} evidence items for claim {claim_id}")
-        return items
+        return [{**item, "stance": _from_db_stance(item.get("stance"))} for item in items]
     try:
         response = supabase.table("evidence").select("*").eq("claim_id", claim_id).execute()
-        logger.info(f"[Database] Found {len(response.data)} evidence items for claim {claim_id}")
-        return response.data
+        rows = response.data or []
+        logger.info(f"[Database] Found {len(rows)} evidence items for claim {claim_id}")
+        return [{**row, "stance": _from_db_stance(row.get("stance"))} for row in rows]
     except Exception as e:
         error_msg = f"Error retrieving evidence: {str(e)}"
         logger.error(f"[Database] {error_msg}")
