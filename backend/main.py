@@ -17,8 +17,12 @@ from starlette.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 
 from backend.config import get_settings
+from backend.log_redaction import install_redaction
 
 settings = get_settings()
+
+# Install secret redaction on all loggers before any app logging occurs
+install_redaction(settings)
 
 # Configure logging
 logging.basicConfig(
@@ -28,6 +32,9 @@ logging.basicConfig(
     encoding='utf-8',
 )
 logger = logging.getLogger(__name__)
+
+# Log safe config summary (no secret values)
+logger.info(f"Config: {settings.safe_summary()}")
 
 # Initialize FastAPI app
 app = FastAPI(

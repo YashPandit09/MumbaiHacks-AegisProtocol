@@ -36,7 +36,7 @@ class ResearchAgent:
         self.model_name = settings.GEMINI_MODEL
 
         if self.api_key:
-            print(f"[ResearchAgent] Using API key: {self.api_key[:10]}...")
+            print("[ResearchAgent] Using API key: ***REDACTED***")
             print(f"[ResearchAgent] Using model: {self.model_name}")
         else:
             print("[ResearchAgent] No Gemini API key configured — will return fallback data.")
@@ -73,40 +73,6 @@ class ResearchAgent:
         except Exception:
             # Fallback: return raw JSON string
             return json.dumps(data)
-        self.api_key = api_key
-
-        print(f"[ResearchAgent] Using API key: {api_key[:10]}...")
-        print(f"[ResearchAgent] Using model: {self.model_name}")
-
-    def _call_gemini(self, prompt: str) -> str:
-        """
-        Call Gemini text model via HTTP and return the first text candidate.
-        """
-        print("[ResearchAgent] Calling Gemini via HTTP API...")
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model_name}:generateContent"
-        headers = {"Content-Type": "application/json"}
-        payload = {
-            "contents": [
-                {
-                    "parts": [
-                        {"text": prompt}
-                    ]
-                }
-            ]
-        }
-        params = {"key": self.api_key}
-        resp = requests.post(url, headers=headers, params=params, json=payload, timeout=30)
-        resp.raise_for_status()
-        data = resp.json()
-        # Extract first text response safely
-        try:
-            return data["candidates"][0]["content"]["parts"][0]["text"]
-        except Exception:
-            # Fallback: return raw JSON string
-            return json.dumps(data)
-        
-        print(f"[ResearchAgent] Configured with model: {self.model_name}")
-        print("[ResearchAgent] Initialization complete")
 
     def gather_evidence(self, claim_text: str) -> str:
         """
