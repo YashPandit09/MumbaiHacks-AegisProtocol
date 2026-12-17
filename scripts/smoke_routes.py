@@ -275,6 +275,9 @@ def run_config(config_name: str, env_overrides: dict) -> dict:
     runner_code = f'''
 import sys
 sys.path.insert(0, r"{Path(__file__).resolve().parent.parent}")
+from backend.config import Settings, get_settings
+Settings.model_config = {{**Settings.model_config, "env_file": None}}
+get_settings.cache_clear()
 from fastapi.testclient import TestClient
 from main import app
 from smoke_routes import run_and_validate, check_route_table, install_socket_guard, install_hermetic_mocks
