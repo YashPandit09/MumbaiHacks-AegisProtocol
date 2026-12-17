@@ -40,8 +40,8 @@ def print_table(settings) -> int:
     rows = []
 
     # LLM (required unless DEMO_MODE)
+    llm_raw = settings.LLM_API_KEY.get_secret_value() if settings.LLM_API_KEY else None
     if settings.has_llm:
-        raw = settings.LLM_API_KEY.get_secret_value()
         rows.append(
             (
                 "LLM_API_KEY",
@@ -49,6 +49,10 @@ def print_table(settings) -> int:
                 _masked(settings.LLM_API_KEY),
                 f"LLM (base: {settings.LLM_BASE_URL})",
             )
+        )
+    elif llm_raw is not None:
+        rows.append(
+            ("LLM_API_KEY", "placeholder", "—", "LLM value is a template placeholder — treated as unconfigured")
         )
     else:
         status = "missing" if not settings.DEMO_MODE else "missing (demo mode ok)"
@@ -70,9 +74,14 @@ def print_table(settings) -> int:
     rows.append(("SEARCH_MAX_RESULTS", "set", str(settings.SEARCH_MAX_RESULTS), "Max search results"))
 
     # Tavily (optional)
+    tavily_raw = settings.TAVILY_API_KEY.get_secret_value() if settings.TAVILY_API_KEY else None
     if settings.has_tavily:
         rows.append(
             ("TAVILY_API_KEY", "set", _masked(settings.TAVILY_API_KEY), "Tavily web search")
+        )
+    elif tavily_raw is not None:
+        rows.append(
+            ("TAVILY_API_KEY", "placeholder", "—", "Tavily value is a template placeholder — treated as unconfigured")
         )
     else:
         rows.append(
@@ -80,9 +89,14 @@ def print_table(settings) -> int:
         )
 
     # Admin key (optional now)
+    admin_raw = settings.ADMIN_API_KEY.get_secret_value() if settings.ADMIN_API_KEY else None
     if settings.has_admin_key:
         rows.append(
             ("ADMIN_API_KEY", "set", _masked(settings.ADMIN_API_KEY), "App security (future)")
+        )
+    elif admin_raw is not None:
+        rows.append(
+            ("ADMIN_API_KEY", "placeholder", "—", "Admin value is a template placeholder — treated as unconfigured")
         )
     else:
         rows.append(
@@ -90,29 +104,39 @@ def print_table(settings) -> int:
         )
 
     # Search / scraping (optional integrations)
+    apify_raw = settings.APIFY_TOKEN.get_secret_value() if settings.APIFY_TOKEN else None
     if settings.has_apify:
         rows.append(
             ("APIFY_TOKEN", "set", _masked(settings.APIFY_TOKEN), "Instagram/Twitter scraping")
+        )
+    elif apify_raw is not None:
+        rows.append(
+            ("APIFY_TOKEN", "placeholder", "—", "APIFY value is a template placeholder — treated as unconfigured")
         )
     else:
         rows.append(
             ("APIFY_TOKEN", "missing", "—", "Optional (Trending/Personal Watch degraded)")
         )
 
-    # Supabase (left untouched — handled separately)
+    # Supabase
     if settings.has_supabase:
         rows.append(("SUPABASE_URL + KEY", "set", "present", "Database (separate step)"))
+    elif settings.SUPABASE_URL or settings.SUPABASE_SERVICE_ROLE_KEY:
+        rows.append(("SUPABASE_URL + KEY", "placeholder", "—", "Supabase values are template placeholders — treated as unconfigured"))
     else:
         rows.append(("SUPABASE_URL + KEY", "missing", "—", "Database (separate step)"))
 
     # Twilio (optional)
-    twilio_ok = bool(
-        settings.TWILIO_ACCOUNT_SID
-        and settings.TWILIO_AUTH_TOKEN
-        and settings.TWILIO_PHONE_NUMBER
-    )
-    if twilio_ok:
+    twilio_values = {
+        "TWILIO_ACCOUNT_SID": settings.TWILIO_ACCOUNT_SID,
+        "TWILIO_AUTH_TOKEN": settings.TWILIO_AUTH_TOKEN,
+        "TWILIO_PHONE_NUMBER": settings.TWILIO_PHONE_NUMBER,
+    }
+    twilio_any_set = any(v is not None for v in twilio_values.values())
+    if settings.has_twilio:
         rows.append(("TWILIO_*", "set", "present", "WhatsApp/SMS alerts"))
+    elif twilio_any_set:
+        rows.append(("TWILIO_*", "placeholder", "—", "Twilio values are template placeholders — treated as unconfigured"))
     else:
         rows.append(("TWILIO_*", "missing", "—", "Optional (alerts disabled)"))
 

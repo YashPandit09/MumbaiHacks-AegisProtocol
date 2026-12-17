@@ -17,13 +17,26 @@ logger = logging.getLogger(__name__)
 
 
 def _is_placeholder(value: Optional[str]) -> bool:
-    """Return True if a secret value is empty or an obvious placeholder."""
+    """Return True if a secret/URL value is empty or an obvious placeholder.
+
+    Recognizes: empty/whitespace, values starting with "your-" or "changeme",
+    values containing "your-project", "replace-me", "xxx", "example.com",
+    or values shorter than 8 chars.
+    """
     if not value:
         return True
     v = value.strip().strip('"').strip("'").lower()
     if not v:
         return True
-    if v.startswith("your-") or v.startswith("changeme"):
+    placeholder_markers = (
+        "your-",
+        "changeme",
+        "your-project",
+        "replace-me",
+        "xxx",
+        "example.com",
+    )
+    if any(marker in v for marker in placeholder_markers):
         return True
     # Very short values (less than 8 chars) are likely placeholders
     if len(v) < 8:
@@ -130,7 +143,12 @@ class Settings(BaseSettings):
 
     @property
     def has_supabase(self) -> bool:
-        return bool(self.SUPABASE_URL and self.SUPABASE_SERVICE_ROLE_KEY)
+        return bool(
+            self.SUPABASE_URL
+            and self.SUPABASE_SERVICE_ROLE_KEY
+            and not _is_placeholder(self.SUPABASE_URL)
+            and not _is_placeholder(self.SUPABASE_SERVICE_ROLE_KEY)
+        )
 
     @property
     def has_tavily(self) -> bool:
@@ -143,6 +161,17 @@ class Settings(BaseSettings):
     def has_apify(self) -> bool:
         return self.APIFY_TOKEN is not None and not _is_placeholder(
             self.APIFY_TOKEN.get_secret_value()
+        )
+
+    @property
+    def has_twilio(self) -> bool:
+        return bool(
+            self.TWILIO_ACCOUNT_SID
+            and self.TWILIO_AUTH_TOKEN
+            and self.TWILIO_PHONE_NUMBER
+            and not _is_placeholder(self.TWILIO_ACCOUNT_SID)
+            and not _is_placeholder(self.TWILIO_AUTH_TOKEN)
+            and not _is_placeholder(self.TWILIO_PHONE_NUMBER)
         )
 
     @property
@@ -171,7 +200,7 @@ class Settings(BaseSettings):
         return {
             "environment": self.ENVIRONMENT,
             "demo_mode": self.DEMO_MODE,
-            "llm": "configured" if self.has_llm else "missing",
+            "llm": "configured" if self.has_llm else ("placeholder" if self.LLM_API_KEY else "missing"),
             "llm_base_url": self.LLM_BASE_URL if self.has_llm else None,
             "llm_model": self.LLM_MODEL if self.has_llm else None,
             "llm_fallback_model": self.LLM_FALLBACK_MODEL if self.has_llm else None,
@@ -179,10 +208,11 @@ class Settings(BaseSettings):
             "llm_reasoning_effort": self.LLM_REASONING_EFFORT,
             "search_provider": self.effective_search_provider,
             "search_max_results": self.SEARCH_MAX_RESULTS,
-            "tavily": "configured" if self.has_tavily else "missing",
-            "supabase": "configured" if self.has_supabase else "missing",
-            "apify": "configured" if self.has_apify else "missing",
-            "admin_api_key": "configured" if self.has_admin_key else "missing",
+            "tavily": "configured" if self.has_tavily else ("placeholder" if self.TAVILY_API_KEY else "missing"),
+            "supabase": "configured" if self.has_supabase else ("placeholder" if (self.SUPABASE_URL or self.SUPABASE_SERVICE_ROLE_KEY) else "missing"),
+            "apify": "configured" if self.has_apify else ("placeholder" if self.APIFY_TOKEN else "missing"),
+            "twilio": "configured" if self.has_twilio else ("placeholder" if (self.TWILIO_ACCOUNT_SID or self.TWILIO_AUTH_TOKEN) else "missing"),
+            "admin_api_key": "configured" if self.has_admin_key else ("placeholder" if self.ADMIN_API_KEY else "missing"),
             "log_level": self.LOG_LEVEL,
         }
 

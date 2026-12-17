@@ -5,7 +5,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from backend.config import Settings, _is_placeholder
+from backend.config import Settings, _is_placeholder, get_settings
 
 
 def test_is_placeholder():
@@ -65,26 +65,83 @@ def test_effective_search_provider_none():
     assert s.effective_search_provider == "none"
 
 
-def test_has_admin_key():
-    s = Settings(ADMIN_API_KEY=None)
-    assert s.has_admin_key is False
+def test_has_supabase():
+    s = Settings(SUPABASE_URL=None, SUPABASE_SERVICE_ROLE_KEY=None)
+    assert s.has_supabase is False
 
-    s = Settings(ADMIN_API_KEY="your-admin-api-key-here-replace-me")
-    assert s.has_admin_key is False
+    # Placeholder URL + placeholder key -> not configured
+    s = Settings(
+        SUPABASE_URL="https://your-project.supabase.co",
+        SUPABASE_SERVICE_ROLE_KEY="your-supabase-service-role-key-here-replace-me",
+    )
+    assert s.has_supabase is False
 
-    s = Settings(ADMIN_API_KEY="real-admin-key-12345")
-    assert s.has_admin_key is True
+    # Real URL + real key -> configured
+    s = Settings(
+        SUPABASE_URL="https://myproject.supabase.co",
+        SUPABASE_SERVICE_ROLE_KEY="real-supabase-service-role-key-abcdef123456",
+    )
+    assert s.has_supabase is True
+
+    # Placeholder URL only -> not configured
+    s = Settings(
+        SUPABASE_URL="https://your-project.supabase.co",
+        SUPABASE_SERVICE_ROLE_KEY="real-supabase-service-role-key-abcdef123456",
+    )
+    assert s.has_supabase is False
 
 
-def test_has_tavily():
-    s = Settings(TAVILY_API_KEY=None)
-    assert s.has_tavily is False
+def test_has_apify():
+    s = Settings(APIFY_TOKEN=None)
+    assert s.has_apify is False
 
-    s = Settings(TAVILY_API_KEY="your-tavily-api-key-here-replace-me")
-    assert s.has_tavily is False
+    s = Settings(APIFY_TOKEN="apify_api_your-token-here-replace-me")
+    assert s.has_apify is False
 
-    s = Settings(TAVILY_API_KEY="tvly-real-tavily-key-abcde")
-    assert s.has_tavily is True
+    s = Settings(APIFY_TOKEN="apify_api_real-token-value-abcdef123456")
+    assert s.has_apify is True
+
+
+def test_has_twilio():
+    s = Settings(
+        TWILIO_ACCOUNT_SID=None,
+        TWILIO_AUTH_TOKEN=None,
+        TWILIO_PHONE_NUMBER=None,
+    )
+    assert s.has_twilio is False
+
+    # All placeholders -> not configured
+    s = Settings(
+        TWILIO_ACCOUNT_SID="your-twilio-account-sid-here-replace-me",
+        TWILIO_AUTH_TOKEN="your-twilio-auth-token-here-replace-me",
+        TWILIO_PHONE_NUMBER="+15551234567",
+    )
+    assert s.has_twilio is False
+
+    # All real -> configured
+    s = Settings(
+        TWILIO_ACCOUNT_SID="ACreal-twilio-account-sid-12345",
+        TWILIO_AUTH_TOKEN="real-twilio-auth-token-value-67890",
+        TWILIO_PHONE_NUMBER="+14155551234",
+    )
+    assert s.has_twilio is True
+
+
+def test_placeholder_patterns():
+    """_is_placeholder must catch all placeholder marker patterns."""
+    assert _is_placeholder("https://your-project.supabase.co") is True
+    assert _is_placeholder("your-supabase-service-role-key-here-replace-me") is True
+    assert _is_placeholder("your-twilio-account-sid-here-replace-me") is True
+    assert _is_placeholder("apify_api_your-token-here-replace-me") is True
+    assert _is_placeholder("xxx") is True
+    assert _is_placeholder("https://example.com/placeholder") is True
+    assert _is_placeholder("changeme") is True
+    assert _is_placeholder("your-llm-key") is True
+
+    assert _is_placeholder("sk-real-llm-key-12345678") is False
+    assert _is_placeholder("tvly-real-tavily-key-abcdef") is False
+    assert _is_placeholder("https://myproject.supabase.co") is False
+    assert _is_placeholder("+14155551234") is False
 
 
 def test_safe_summary_no_secrets():
@@ -151,6 +208,57 @@ def test_insert_evidence_bulk_and_search_provider_memory():
         search_provider="duckduckgo",
     )
     assert updated["search_provider"] == "duckduckgo"
+
+
+def test_placeholder_supabase_uses_in_memory_path(monkeypatch):
+    """With placeholder Supabase values, no network call is attempted and claims use in-memory store."""
+    import backend.db.database as db
+
+    # Force fresh settings with placeholder Supabase values
+    from backend.config import Settings
+    db.get_supabase_client.cache_clear()
+    get_settings.cache_clear()
+
+    s = Settings(
+        _env_file=None,
+        SUPABASE_URL="https://your-project.supabase.co",
+        SUPABASE_SERVICE_ROLE_KEY="your-supabase-service-role-key-here-replace-me",
+    )
+    assert s.has_supabase is False
+
+    # Monkeypatch get_settings to return our placeholder settings
+    monkeypatch.setattr(db, "get_settings", lambda: s)
+    db.get_supabase_client.cache_clear()
+
+    client = db.get_supabase_client()
+    assert client is None, "Supabase client must be None for placeholder credentials"
+
+    # Insert and retrieve via in-memory path
+    claim = db.insert_claim(
+        claim_hash="test-hash-supabase-1",
+        claim_text="Test claim placeholder supabase",
+        normalized_text="test claim placeholder supabase",
+    )
+    assert claim["status"] == "pending"
+    assert claim["id"] is not None
+
+    fetched = db.get_claim_by_hash("test-hash-supabase-1")
+    assert fetched is not None
+    assert fetched["claim_text"] == "Test claim placeholder supabase"
+
+    # Evidence bulk insert via in-memory path
+    rows = db.insert_evidence_bulk(
+        claim["id"],
+        [
+            {"source_url": "https://a.example/1", "domain": "a.example", "title": "A", "summary": "S1", "stance": "supporting"},
+        ],
+    )
+    assert len(rows) == 1
+    assert len(db.get_evidence_by_claim_id(claim["id"])) == 1
+
+    # Cleanup caches
+    db.get_supabase_client.cache_clear()
+    get_settings.cache_clear()
 
 
 def test_new_llm_and_search_defaults_and_fallback_warning(caplog):
