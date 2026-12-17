@@ -17,16 +17,54 @@ from fastapi.testclient import TestClient
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = REPO_ROOT / "frontend"
 
-# Match fetch(url, { method: '...', ... }) and fetch(url, options) patterns.
-FETCH_RE = re.compile(
-    r"fetch\s*\(\s*(?:`([^`]+)`|\"([^\"]+)\"|'([^']+)')\s*,\s*(\{.*?\})\s*\)",
-    re.DOTALL,
-)
-# Match fetch(url) with no options (defaults to GET).
-FETCH_NO_OPTS_RE = re.compile(
-    r"fetch\s*\(\s*(?:`([^`]+)`|\"([^\"])\"|'([^']+)')\s*\)",
-    re.DOTALL,
-)
+def _extract_fetch_calls(text: str) -> list[dict]:
+    """Extract fetch() calls from text, handling multi-line options objects."""
+    calls = []
+    # Find all fetch( patterns
+    for m in re.finditer(r"fetch\s*\(", text):
+        start = m.end()
+        # Find the matching closing paren by counting
+        depth = 1
+        i = start
+        while i < len(text) and depth > 0:
+            if text[i] == "(":
+                depth += 1
+            elif text[i] == ")":
+                depth -= 1
+            i += 1
+        if depth != 0:
+            continue
+        call_text = text[start:i - 1]  # content inside fetch(...)
+        
+        # Split URL from options at the first top-level comma
+        # URL must be a string literal or template literal (not a bare identifier)
+        url_match = re.match(r"\s*(?:`([^`]*)`|\"([^\"]*)\"|'([^']*)')", call_text)
+        if not url_match:
+            continue
+        url_template = url_match.group(1) or url_match.group(2) or url_match.group(3)
+        url = _resolve_url_template(url_template)
+        rest = call_text[url_match.end():].strip()
+        
+        # Parse method from options if present
+        method = "GET"
+        body_keys = []
+        if rest.startswith(","):
+            opts = rest[1:].strip()
+            # Extract method
+            m_method = re.search(r"method\s*:\s*['\"]([^'\"]+)['\"]", opts)
+            if m_method:
+                method = m_method.group(1).upper()
+            # Extract body keys from JSON.stringify({...})
+            m_body = re.search(r"JSON\.stringify\(\s*\{([^}]*(?:\{[^}]*\}[^}]*)*)\}", opts)
+            if m_body:
+                body_keys = re.findall(r"['\"]([^'\"]+)['\"]\s*:", m_body.group(1))
+        
+        calls.append({
+            "url": url,
+            "method": method,
+            "body_keys": body_keys,
+        })
+    return calls
 
 
 def _normalize_path_segments(url: str) -> tuple:
@@ -38,11 +76,26 @@ def _normalize_path_segments(url: str) -> tuple:
     norm = []
     for p in parts:
         # Replace template placeholders ${...} or path params {..} with {param}
-        if (p.startswith("${") and p.endswith("}")) or (p.startswith("{") and p.endswith("}")):
+        if p.startswith("${") and p.endswith("}"):
+            norm.append("{param}")
+        elif p.startswith("{") and p.endswith("}"):
             norm.append("{param}")
         else:
             norm.append(p)
     return tuple(norm)
+
+
+def _resolve_url_template(template: str) -> str:
+    """Resolve template variables in a URL template string."""
+    url = template
+    # Resolve API_BASE template variable to /api
+    url = re.sub(r"\$\{\s*API_BASE\s*\}", "/api", url)
+    url = url.replace("window.BACKEND_BASE", "/api")
+    # Resolve encodeURIComponent(...) to {param}
+    url = re.sub(r"encodeURIComponent\([^)]+\)", "{param}", url)
+    # Collapse double slashes
+    url = re.sub(r"/{2,}", "/", url)
+    return url
 
 
 def _extract_url(template: str) -> str:
@@ -64,32 +117,31 @@ def collect_frontend_fetch_calls() -> list[dict]:
     for f in sorted(FRONTEND_DIR.rglob("*.html")) + sorted(FRONTEND_DIR.rglob("*.js")):
         text = f.read_text(errors="ignore")
         for i, line in enumerate(text.splitlines(), start=1):
-            for m in FETCH_RE.finditer(line):
-                url_tmpl = m.group(1) or m.group(2) or m.group(3)
-                opts = m.group(4)
-                url = _extract_url(url_tmpl)
-                calls.append(
-                    {
-                        "file": f.name,
-                        "line": i,
-                        "method": _parse_method(opts),
-                        "url": url,
-                        "body_keys": _parse_body_keys(opts),
-                    }
-                )
-            # Also catch fetch(url) with no options
-            for m in FETCH_NO_OPTS_RE.finditer(line):
-                url_tmpl = m.group(1) or m.group(2) or m.group(3)
-                url = _extract_url(url_tmpl)
-                calls.append(
-                    {
-                        "file": f.name,
-                        "line": i,
-                        "method": "GET",
-                        "url": url,
-                        "body_keys": [],
-                    }
-                )
+            # Check if this line contains fetch(
+            if "fetch(" not in line:
+                continue
+            # Extract the full fetch call (may span multiple lines)
+            lines = text.splitlines()
+            # Build up the call text starting from this line
+            call_lines = []
+            j = i - 1
+            while j < len(lines):
+                call_lines.append(lines[j])
+                # Check if we have balanced parens
+                combined = "\n".join(call_lines)
+                if combined.count("(") >= combined.count(")") and combined.count(")") > 0:
+                    break
+                j += 1
+            combined = "\n".join(call_lines)
+            extracted = _extract_fetch_calls(combined)
+            for call in extracted:
+                calls.append({
+                    "file": f.name,
+                    "line": i,
+                    "method": call["method"],
+                    "url": call["url"],
+                    "body_keys": call["body_keys"],
+                })
     return calls
 
 
@@ -115,32 +167,31 @@ def collect_frontend_fetch_calls() -> list[dict]:
     for f in sorted(FRONTEND_DIR.rglob("*.html")) + sorted(FRONTEND_DIR.rglob("*.js")):
         text = f.read_text(errors="ignore")
         for i, line in enumerate(text.splitlines(), start=1):
-            for m in FETCH_RE.finditer(line):
-                url_tmpl = m.group(1) or m.group(2) or m.group(3)
-                opts = m.group(4)
-                url = _extract_url(url_tmpl)
-                calls.append(
-                    {
-                        "file": f.name,
-                        "line": i,
-                        "method": _parse_method(opts),
-                        "url": url,
-                        "body_keys": _parse_body_keys(opts),
-                    }
-                )
-            # Also catch fetch(url) with no options
-            for m in FETCH_NO_OPTS_RE.finditer(line):
-                url_tmpl = m.group(1) or m.group(2) or m.group(3)
-                url = _extract_url(url_tmpl)
-                calls.append(
-                    {
-                        "file": f.name,
-                        "line": i,
-                        "method": "GET",
-                        "url": url,
-                        "body_keys": [],
-                    }
-                )
+            # Check if this line contains fetch(
+            if "fetch(" not in line:
+                continue
+            # Extract the full fetch call (may span multiple lines)
+            lines = text.splitlines()
+            # Build up the call text starting from this line
+            call_lines = []
+            j = i - 1
+            while j < len(lines):
+                call_lines.append(lines[j])
+                # Check if we have balanced parens
+                combined = "\n".join(call_lines)
+                if combined.count("(") >= combined.count(")") and combined.count(")") > 0:
+                    break
+                j += 1
+            combined = "\n".join(call_lines)
+            extracted = _extract_fetch_calls(combined)
+            for call in extracted:
+                calls.append({
+                    "file": f.name,
+                    "line": i,
+                    "method": call["method"],
+                    "url": call["url"],
+                    "body_keys": call["body_keys"],
+                })
     return calls
 
 

@@ -63,18 +63,18 @@ Since market is closed, use **Force Crash Test Mode**:
    Remove-Item "FORCE_CRASH_TEST"
    ```
 
-### Fix 3: Add YF_API_KEY (Optional)
+### Fix 3: Add TAVILY_API_KEY (Optional)
 
-If you want to test Scout with real data during market hours:
+If you want to test Scout with real search data:
 
 1. **Get API Key:**
-   - Go to https://financeapi.net/
+   - Go to https://app.tavily.com/
    - Sign up for free tier
    - Get your API key
 
 2. **Add to .env:**
    ```env
-   YF_API_KEY=your_api_key_here
+   TAVILY_API_KEY=your_tavily_api_key_here
    ```
 
 3. **Test during market hours (9:15 AM - 3:30 PM IST):**

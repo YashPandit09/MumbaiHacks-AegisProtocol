@@ -159,7 +159,7 @@ Battle #1 (cease_desist): Recovery +0.5% -> SUCCESS
 ## Troubleshooting
 
 ### Scout Agent Fails
-- Check `YF_API_KEY` in .env
+- Check internet connection for Yahoo Finance (yfinance)
 - Verify market hours (9:15 AM - 3:30 PM IST for Indian stocks)
 
 ### Trending Agent Fails

@@ -87,8 +87,8 @@ LLM_API_KEY=your_key
 LLM_MODEL=openai/gpt-oss-120b
 LLM_FALLBACK_MODEL=openai/gpt-oss-20b
 
-# Yahoo Finance
-YF_API_KEY=your_key
+# Tavily Search
+TAVILY_API_KEY=your_tavily_api_key_here
 
 # Supabase
 SUPABASE_URL=https://your-project.supabase.co

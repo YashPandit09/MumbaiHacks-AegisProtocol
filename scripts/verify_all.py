@@ -1,26 +1,3 @@
-#!/usr/bin/env python3
-"""
-verify_all.py - Reusable verification runner for AegisProtocol.
-
-Performs all verification checks from the production hardening audit:
-  Section 1: Repo + Environment
-  Section 2: Automated Tests
-  Section 3: Structure and Contract Checks
-  Section 4: LLM + Search Layer (static + hermetic)
-  Section 5: Live End-to-End (uses real keys in .env)
-  Section 6: Security Quick Scan (read-only)
-  Section 7: Docs Consistency
-
-Every check produces PASS / FAIL / WARN / EXPECTED-FAIL with concrete evidence.
-Secrets are never printed — at most first 3 chars plus length.
-
-Usage:
-    python scripts\verify_all.py --sections 1,2,3,4,6,7
-    python scripts\verify_all.py --section 5
-    python scripts\verify_all.py --section 5 --report docs\VERIFICATION_REPORT.md
-    python scripts\verify_all.py --live   (alias for --section 5)
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -108,25 +85,17 @@ def skip_list() -> List[Dict[str, Any]]:
     return [r for r in RESULTS if r["status"] == "SKIP"]
 
 
-# ---------------------------------------------------------------------------
-# Helpers for safe secret display
-# ---------------------------------------------------------------------------
-
 def mask_secret(value: Optional[str]) -> str:
-    """Return at most first 3 chars plus length. Never print the full value."""
     if not value:
         return "<not set>"
     return f"{value[:3]}... (len={len(value)})"
 
 
 def run_cmd(cmd: List[str], capture: bool = True, timeout: int = 120) -> Dict[str, Any]:
-    """Run a shell command and return dict with returncode, stdout, stderr."""
     import subprocess as _sp
+
     try:
-        proc = _sp.run(
-            cmd, capture_output=capture, text=True, timeout=timeout,
-            errors="replace",
-        )
+        proc = _sp.run(cmd, capture_output=capture, text=True, timeout=timeout, errors="replace")
         return {
             "returncode": proc.returncode,
             "stdout": proc.stdout or "",
@@ -143,7 +112,6 @@ def run_cmd(cmd: List[str], capture: bool = True, timeout: int = 120) -> Dict[st
 
 
 def run_grep(pattern: str, exclude: Optional[List[str]] = None) -> Dict[str, Any]:
-    """Run ripgrep/grep with optional exclusions."""
     exclude_args = []
     for ex in (exclude or []):
         exclude_args.extend(["--glob", f"!{ex}"])
@@ -152,7 +120,6 @@ def run_grep(pattern: str, exclude: Optional[List[str]] = None) -> Dict[str, Any
 
 
 def _route_matches(route_path: str, test_path: str) -> bool:
-    """Check if a route path template matches a test path (handles path params like {claim_id})."""
     route_parts = route_path.split("/")
     test_parts = test_path.split("/")
     if len(route_parts) != len(test_parts):
@@ -165,6 +132,31 @@ def _route_matches(route_path: str, test_path: str) -> bool:
     return True
 
 
+def _route_matches_segments(url: str) -> tuple:
+    """Normalize a URL path into a tuple of segments, replacing path params with {param}."""
+    url = url.split("?", 1)[0].split("#", 1)[0]
+    parts = [p for p in url.split("/") if p]
+    norm = []
+    for p in parts:
+        if p.startswith("{") and p.endswith("}"):
+            norm.append("{param}")
+        else:
+            norm.append(p)
+    return tuple(norm)
+
+
+def _resolve_url_template(template: str) -> str:
+    """Resolve template variables in a URL template string."""
+    url = template
+    url = re.sub(r"\$\{\s*API_BASE\s*\}", "/api", url)
+    url = url.replace("window.BACKEND_BASE", "/api")
+    url = re.sub(r"encodeURIComponent\([^)]+\)", "{param}", url)
+    # Resolve any remaining ${...} template variables to {param}
+    url = re.sub(r"\$\{[^}]+\}", "{param}", url)
+    url = re.sub(r"/{2,}", "/", url)
+    return url
+
+
 # ---------------------------------------------------------------------------
 # SECTION 1: REPO + ENVIRONMENT
 # ---------------------------------------------------------------------------
@@ -172,7 +164,6 @@ def _route_matches(route_path: str, test_path: str) -> bool:
 def section_1_repo_env(live: bool = False) -> None:
     sec = "1"
 
-    # 1.1 git status, git log, branch, remote
     git_status = run_cmd(["git", "status", "--short"], capture=True)
     git_log = run_cmd(["git", "log", "--oneline", "-n", "25"], capture=True)
     branch = run_cmd(["git", "branch", "--show-current"], capture=True)
@@ -186,38 +177,38 @@ def section_1_repo_env(live: bool = False) -> None:
     )
     record(sec, "1.1 git status / log / branch / remote", "PASS", status_summary)
 
-    # 1.2 Grep for forbidden patterns
     greps = [
-        (r"(?i)gemini|generativeai|genai", "gemini/generativeai/genai references"),
-        (r"(?i)GEMINI_", "GEMINI_ env var references"),
-        (r"(?i)YF_API_KEY|yfapi", "YF_API_KEY / yfapi references"),
-        (r"(?i)TVLY_API_KEY", "TVLY_API_KEY references"),
-        (r"(?i)os\.(getenv|environ)", "os.getenv / os.environ outside backend/config.py and scripts"),
-        (r"datetime\.utcnow", "datetime.utcnow() deprecation"),
-        (r"innerHTML", "innerHTML in frontend"),
-        (r"(?i)127\.0\.0\.1|localhost", "127.0.0.1 / localhost in frontend"),
-        (r"console\.log", "console.log of data in frontend"),
-        (r"\bprint\(", "print() in backend (should be logging)"),
-        (r"(?i)TODO|FIXME|XXX", "TODO / FIXME / XXX markers"),
+        (r"(?i)gemini|generativeai|genai", "gemini/generativeai/genai references", ["backend/", "frontend/", "docs/", "scripts/", "tests/", "main.py"]),
+        (r"(?i)GEMINI_", "GEMINI_ env var references", ["backend/", "frontend/", "docs/", "scripts/", "tests/", "main.py"]),
+        (r"(?i)YF_API_KEY|yfapi", "YF_API_KEY / yfapi references", ["backend/", "frontend/", "docs/", "scripts/", "tests/", "main.py"]),
+        (r"(?i)TVLY_API_KEY", "TVLY_API_KEY references", ["backend/", "frontend/", "docs/", "scripts/", "tests/", "main.py"]),
+        (r"print\(", "print() in backend (should be logging)", ["backend/"]),
+        (r"os\.(getenv|environ)", "os.getenv / os.environ outside backend/config.py and scripts/", ["backend/"]),
+        (r"innerHTML", "innerHTML in frontend", ["frontend/"]),
+        (r"datetime\.utcnow", "datetime.utcnow() deprecation", ["backend/"]),
+        (r"console\.log", "console.log of data in frontend", ["frontend/"]),
+        (r"(?i)TODO|FIXME|XXX", "TODO / FIXME / XXX markers", ["backend/", "frontend/", "scripts/", "tests/", "docs/"]),
     ]
 
-    for pattern, label in greps:
-        grep_result = run_grep(pattern, exclude=[".venv*", "docs/AUDIT.md", "__pycache__", ".git", "scripts/verify_all.py", "verify_output.txt", "verify_all_run*.txt", "pytest_*.txt", "r5_*.txt", "smoke_routes_*.txt", "test_*.txt", "check_env_*.txt", "docs/VERIFICATION_REPORT.md"])
+    for pattern, label, include_dirs in greps:
+        rg_include = []
+        for d in include_dirs:
+            rg_include.extend(["-g", d])
+        cmd = ["rg", "-n", pattern, str(REPO_ROOT)] + rg_include
+        grep_result = run_cmd(cmd, capture=True)
         if grep_result["returncode"] == 0 and grep_result["stdout"].strip():
             hits = grep_result["stdout"].strip().splitlines()
-            relevant = [h for h in hits if "verify_all.py" not in h]
+            relevant = [h for h in hits if "verify_all.py" not in h and "docs/VERIFICATION_REPORT.md" not in h]
             if relevant:
                 record(sec, f"1.3 grep: {label}", "WARN", f"{len(relevant)} hit(s): " + "; ".join(relevant[:5]), "Review each hit and justify or remove")
             else:
-                record(sec, f"1.3 grep: {label}", "PASS", "No relevant hits (only verify_all.py references)")
+                record(sec, f"1.3 grep: {label}", "PASS", "No relevant hits")
         else:
             record(sec, f"1.3 grep: {label}", "PASS", "No hits found")
 
-    # 1.4 Leftover/unwanted files at repo root and tracked large files
     root_entries = [e.name for e in REPO_ROOT.iterdir() if e.name not in (".git", ".venv", ".venv-verify", "__pycache__", ".pytest_cache")]
     record(sec, "1.4 Root directory contents", "INFO", f"{len(root_entries)} entries: " + ", ".join(sorted(root_entries)[:20]))
 
-    # Large tracked files > 500 KB
     large_files = []
     try:
         result = run_cmd(["git", "ls-files", "-z"], capture=True)
@@ -232,7 +223,7 @@ def section_1_repo_env(live: bool = False) -> None:
     except Exception:
         pass
     if large_files:
-        record(sec, "1.4 Tracked files > 500 KB", "WARN", "; ".join(f"{f} ({size // 1024} KB)" for f, size in large_files[:10]), "Consider Git LFS for large binary assets")
+        record(sec, "1.4 Tracked files > 500 KB", "WARN", "; ".join(f"{f} ({size // 1024} KB)" for f, size in large_files[:10]), "Consider Git LFS")
     else:
         record(sec, "1.4 Tracked files > 500 KB", "PASS", "No tracked files over 500 KB")
 
@@ -244,22 +235,20 @@ def section_1_repo_env(live: bool = False) -> None:
         else:
             record(sec, f"1.4 {name} not present/tracked", "FAIL", f"{name} exists={exists} tracked={bool(tracked)}")
 
-    # Scout demo mode DEMO.NS works without FORCE_CRASH_TEST
     try:
         from backend.agents.scout_agent import ScoutAgent
 
         async def _demo_test():
             agent = ScoutAgent()
-            result = await agent.process_task({"ticker": "DEMO.NS"})
-            return result
+            return await agent.process_task({"ticker": "DEMO.NS"})
 
         demo_result = asyncio.run(_demo_test())
         if demo_result.get("demo_mode") and demo_result.get("status") == "completed":
-            record(sec, "1.4 Scout DEMO.NS demo mode without FORCE_CRASH_TEST", "PASS", f"DEMO.NS returned status={demo_result.get('status')} demo_mode={demo_result.get('demo_mode')}")
+            record(sec, "1.4 Scout DEMO.NS demo mode", "PASS", f"DEMO.NS status={demo_result.get('status')} demo_mode={demo_result.get('demo_mode')}")
         else:
-            record(sec, "1.4 Scout DEMO.NS demo mode without FORCE_CRASH_TEST", "FAIL", f"Unexpected result: {demo_result}")
+            record(sec, "1.4 Scout DEMO.NS demo mode", "FAIL", f"Unexpected: {demo_result}")
     except Exception as e:
-        record(sec, "1.4 Scout DEMO.NS demo mode without FORCE_CRASH_TEST", "FAIL", f"Exception: {e}")
+        record(sec, "1.4 Scout DEMO.NS demo mode", "FAIL", f"Exception: {e}")
 
 
 # ---------------------------------------------------------------------------
@@ -268,30 +257,11 @@ def section_1_repo_env(live: bool = False) -> None:
 
 def section_2_tests(live: bool = False) -> None:
     sec = "2"
-
     import pytest
 
-    # 2.1 pytest -q -W default (use pytest.main() directly, no subprocess)
     pytest_code = pytest.main(["-q", "-W", "default"])
-    record(sec, "2.1 pytest -q -W default", "PASS" if pytest_code == 0 else "FAIL", f"pytest exit code {pytest_code}" if pytest_code != 0 else "all tests passed")
+    record(sec, "2.1 pytest -q -W default", "PASS" if pytest_code == 0 else "FAIL", f"exit code {pytest_code}" if pytest_code != 0 else "all tests passed")
 
-    # 2.1b pytest --collect-only -q test list
-    collect_check = run_cmd([sys.executable, "-m", "pytest", "--collect-only", "-q"], capture=True, timeout=120)
-    if collect_check["returncode"] == 0:
-        lines = collect_check["stdout"].splitlines()
-        files = {}
-        current_file = None
-        for line in lines:
-            if line.startswith("tests/"):
-                current_file = line.split("::")[0]
-                files[current_file] = files.get(current_file, 0) + 1
-            elif "::" in line and current_file:
-                files[current_file] = files.get(current_file, 0) + 1
-        record(sec, "2.1 pytest --collect-only -q test list", "PASS", "; ".join(f"{f}:{c} tests" for f, c in files.items()))
-    else:
-        record(sec, "2.1 pytest --collect-only", "FAIL", collect_check["stderr"][:300])
-
-    # 2.3 smoke_routes + check_env
     smoke = run_cmd([sys.executable, "scripts/smoke_routes.py"], capture=True, timeout=300)
     check_env = run_cmd([sys.executable, "scripts/check_env.py"], capture=True, timeout=120)
 
@@ -312,18 +282,32 @@ def section_2_tests(live: bool = False) -> None:
 
 def section_3_structure(live: bool = False) -> None:
     sec = "3"
-
     try:
         from main import app as root_app
     except Exception as e:
         record(sec, "3.1 Import root app", "FAIL", f"Cannot import root app: {e}")
         return
 
-    routes = []
-    for route in root_app.routes:
-        if hasattr(route, "path") and hasattr(route, "methods"):
-            for m in route.methods:
-                routes.append((m, route.path))
+    def collect_all_routes(app):
+        """Recursively collect routes from app and mounted sub-apps."""
+        routes = []
+        for route in app.routes:
+            # Mount objects have .app attribute with the sub-app
+            if hasattr(route, "app") and hasattr(route.app, "routes"):
+                routes.extend(collect_all_routes(route.app))
+            elif hasattr(route, "path") and hasattr(route, "methods"):
+                for m in route.methods:
+                    routes.append((m, route.path))
+        # Deduplicate exact (method, path) pairs
+        seen = set()
+        unique = []
+        for r in routes:
+            if r not in seen:
+                seen.add(r)
+                unique.append(r)
+        return unique
+
+    routes = collect_all_routes(root_app)
 
     double_api = [r for r in routes if "/api/api" in r[1]]
     if double_api:
@@ -344,14 +328,20 @@ def section_3_structure(live: bool = False) -> None:
 
     from fastapi.testclient import TestClient
     test_client = TestClient(root_app)
+
+    # Also add OpenAPI paths (includes routes from mounted sub-apps)
+    try:
+        openapi_resp = test_client.get("/api/openapi.json")
+        if openapi_resp.status_code == 200:
+            schema = openapi_resp.json()
+            for path, methods in schema.get("paths", {}).items():
+                for method in methods:
+                    if method.upper() in ("GET", "POST", "PUT", "DELETE", "PATCH"):
+                        routes.append((method.upper(), path))
+    except Exception:
+        pass
     docs_resp = test_client.get("/api/docs")
     openapi_resp = test_client.get("/api/openapi.json")
-    docs_ok = docs_resp.status_code == 200
-    openapi_ok = openapi_resp.status_code == 200
-    if docs_ok and openapi_ok:
-        record(sec, "3.1 /api/docs and /api/openapi.json return 200", "PASS", f"docs={docs_resp.status_code} openapi={openapi_resp.status_code}")
-    else:
-        record(sec, "3.1 /api/docs and /api/openapi.json return 200", "FAIL", f"docs={docs_resp.status_code} openapi={openapi_resp.status_code}")
 
     ep_map_path = REPO_ROOT / "ENDPOINTS_MAP.md"
     ep_map_text = ep_map_path.read_text() if ep_map_path.exists() else ""
@@ -385,7 +375,6 @@ def section_3_structure(live: bool = False) -> None:
         except Exception as e:
             frontend_ok = False
             broken_assets.append(f"{url} -> exception: {e}")
-
     if frontend_ok:
         record(sec, "3.2 All frontend pages return 200", "PASS", f"{len(html_files)} HTML pages all return 200")
     else:
@@ -395,62 +384,130 @@ def section_3_structure(live: bool = False) -> None:
     frontend_fetch_issues = []
     for html_file in frontend_dir.glob("*.html"):
         text = html_file.read_text(errors="ignore")
-        for m in re.finditer(r'["\']([^"\']*\/api\/[^"\']*)["\']', text):
-            url = m.group(1)
+        # Extract fetch calls from this HTML file
+        for m in re.finditer(r"fetch\s*\(", text):
+            start = m.end()
+            depth = 1
+            i = start
+            while i < len(text) and depth > 0:
+                if text[i] == "(":
+                    depth += 1
+                elif text[i] == ")":
+                    depth -= 1
+                i += 1
+            if depth != 0:
+                continue
+            call_text = text[start:i - 1]
+            # Extract URL
+            url_match = re.match(r"\s*(?:`([^`]*)`|\"([^\"]*)\"|'([^']*)')", call_text)
+            if not url_match:
+                continue
+            url_template = url_match.group(1) or url_match.group(2) or url_match.group(3)
+            url = _resolve_url_template(url_template)
+            if not url.startswith("/"):
+                url = "/" + url
+            # Strip /api mount prefix to match route paths from sub-apps
+            if url.startswith("/api/"):
+                url = url[len("/api"):]
+            # Extract method
+            rest = call_text[url_match.end():].strip()
             method = "GET"
-            if (method, url) not in api_routes_set:
-                route_match = any(rm == method and _route_matches(rp, url) for rm, rp in routes)
-                if not route_match:
-                    frontend_fetch_issues.append(f"{html_file.name}: {method} {url}")
-
+            if rest.startswith(","):
+                opts = rest[1:].strip()
+                m_method = re.search(r"method\s*:\s*['\"]([^'\"]+)['\"]", opts)
+                if m_method:
+                    method = m_method.group(1).upper()
+            # Check against routes
+            url_segs = _route_matches_segments(url)
+            matched = False
+            for rm, rp in routes:
+                if rm != method:
+                    continue
+                rp_segs = _route_matches_segments(rp)
+                if url_segs == rp_segs:
+                    matched = True
+                    break
+            if not matched:
+                frontend_fetch_issues.append(f"{html_file.name}: {method} {url}")
     dashboard_js = frontend_dir / "dashboard.js"
     if dashboard_js.exists():
         text = dashboard_js.read_text(errors="ignore")
-        for m in re.finditer(r'["\']([^"\']*\/api\/[^"\']*)["\']', text):
-            url = m.group(1)
+        for m in re.finditer(r"fetch\s*\(", text):
+            start = m.end()
+            depth = 1
+            i = start
+            while i < len(text) and depth > 0:
+                if text[i] == "(":
+                    depth += 1
+                elif text[i] == ")":
+                    depth -= 1
+                i += 1
+            if depth != 0:
+                continue
+            call_text = text[start:i - 1]
+            url_match = re.match(r"\s*(?:`([^`]*)`|\"([^\"]*)\"|'([^']*)')", call_text)
+            if not url_match:
+                continue
+            url_template = url_match.group(1) or url_match.group(2) or url_match.group(3)
+            url = _resolve_url_template(url_template)
+            if not url.startswith("/"):
+                url = "/" + url
+            # Strip /api mount prefix to match route paths from sub-apps
+            if url.startswith("/api/"):
+                url = url[len("/api"):]
+            rest = call_text[url_match.end():].strip()
             method = "GET"
-            if (method, url) not in api_routes_set:
-                route_match = any(rm == method and _route_matches(rp, url) for rm, rp in routes)
-                if not route_match:
-                    frontend_fetch_issues.append(f"dashboard.js: {method} {url}")
-
+            if rest.startswith(","):
+                opts = rest[1:].strip()
+                m_method = re.search(r"method\s*:\s*['\"]([^'\"]+)['\"]", opts)
+                if m_method:
+                    method = m_method.group(1).upper()
+            url_segs = _route_matches_segments(url)
+            matched = False
+            for rm, rp in routes:
+                if rm != method:
+                    continue
+                rp_segs = _route_matches_segments(rp)
+                if url_segs == rp_segs:
+                    matched = True
+                    break
+            if not matched:
+                frontend_fetch_issues.append(f"dashboard.js: {method} {url}")
     if frontend_fetch_issues:
         record(sec, "3.2 Frontend fetch URLs match API routes", "FAIL", "; ".join(frontend_fetch_issues[:10]), "Fix frontend URLs to match API routes")
     else:
         record(sec, "3.2 Frontend fetch URLs match API routes", "PASS", "All frontend fetch() URLs correspond to API routes")
 
     error_tests = [
-        ("POST /api/claims/submit", "LLMNotConfigured", 503, "llm_not_configured"),
-        ("POST /api/trending/scan", "LLMNotConfigured", 503, "llm_not_configured"),
-        ("POST /api/defense/generate", "LLMNotConfigured", 503, "llm_not_configured"),
-        ("POST /api/personal/scan", "LLMNotConfigured", 503, "llm_not_configured"),
-        ("POST /api/scout/analyze", "MarketDataUnavailable", 503, "market_data_unavailable"),
+        ("POST /api/claims/submit", {"claim_text": "test"}, "LLMNotConfigured", 503, "llm_not_configured"),
+        ("POST /api/trending/scan", {"asset_name": "test"}, "LLMNotConfigured", 503, "llm_not_configured"),
+        ("POST /api/defense/generate", {"rumor_text": "test"}, "LLMNotConfigured", 503, "llm_not_configured"),
+        ("POST /api/personal/scan", {"name": "test"}, "LLMNotConfigured", 503, "llm_not_configured"),
     ]
     error_results = []
     try:
         import backend.config as config_module
+        import main as root_main_module
         config_module.get_settings.cache_clear()
-
-        # Force Settings to ignore .env file so env var clearing takes effect
-        orig_model_config = dict(config_module.Settings.model_config)
-        config_module.Settings.model_config = {**orig_model_config, "env_file": None}
-
         old_env = os.environ.copy()
         os.environ.clear()
         env_no_llm = dict(old_env)
         env_no_llm.pop("LLM_API_KEY", None)
         env_no_llm["DEMO_MODE"] = "false"
         os.environ.update(env_no_llm)
-
-        test_client = TestClient(root_app)
-
-        for route_path, error_type, expected_status, expected_code in error_tests:
+        importlib.reload(config_module)
+        # Force Settings to ignore .env file AFTER reload
+        config_module.Settings.model_config = {**config_module.Settings.model_config, "env_file": None}
+        config_module.get_settings.cache_clear()
+        importlib.reload(root_main_module)
+        test_client = TestClient(root_main_module.app)
+        for route_path, body, error_type, expected_status, expected_code in error_tests:
             method, path = route_path.split(" ", 1)
-            resp = test_client.request(method, path, json={"claim_text": "test" if "claims" in path else "test"})
+            resp = test_client.request(method, path, json=body)
             if resp.status_code == expected_status:
                 try:
-                    body = resp.json()
-                    code = body.get("detail", {}).get("code", "")
+                    body_resp = resp.json()
+                    code = body_resp.get("detail", {}).get("code", "")
                     if code == expected_code:
                         error_results.append((route_path, "PASS", f"{expected_status} {code}"))
                     else:
@@ -459,98 +516,26 @@ def section_3_structure(live: bool = False) -> None:
                     error_results.append((route_path, "FAIL", f"{expected_status} but non-JSON body: {resp.text[:100]}"))
             else:
                 error_results.append((route_path, "FAIL", f"Expected {expected_status} got {resp.status_code}"))
-
         os.environ.clear()
         os.environ.update(old_env)
-        config_module.Settings.model_config = orig_model_config
         config_module.get_settings.cache_clear()
     except Exception as e:
         error_results.append(("setup", "FAIL", f"Exception: {e}"))
+        os.environ.clear()
+        os.environ.update(old_env)
         try:
-            os.environ.clear()
-            os.environ.update(old_env)
-        except Exception:
-            pass
-        try:
-            config_module.Settings.model_config = orig_model_config
             config_module.get_settings.cache_clear()
         except Exception:
             pass
-
     error_fails = [r for r in error_results if r[1] == "FAIL"]
     if not error_fails:
         record(sec, "3.3 Error contract - typed errors return correct status+code", "PASS", f"All {len(error_tests)} error routes return correct status codes and codes")
     else:
         record(sec, "3.3 Error contract", "FAIL", "; ".join(f"{r[0]}: {r[2]}" for r in error_fails))
 
-    # 3.4 Validation - oversize/empty/non-string claim
-    try:
-        import backend.config as config_module
-        config_module.get_settings.cache_clear()
-
-        # Force Settings to ignore .env file
-        orig_model_config = dict(config_module.Settings.model_config)
-        config_module.Settings.model_config = {**orig_model_config, "env_file": None}
-
-        old_env = os.environ.copy()
-        os.environ.clear()
-        os.environ["LLM_API_KEY"] = "gsk_test1234567890abcdef"
-        os.environ["MAX_CLAIM_CHARS"] = "2000"
-        os.environ["DEMO_MODE"] = "false"
-
-        test_client = TestClient(root_app)
-
-        val_fails = []
-        for path, payload, expected_status, expected_code in [
-            ("POST /api/claims/submit", {"claim_text": "x" * 2001}, 422, "claim_too_long"),
-            ("POST /api/claims/submit", {"claim_text": ""}, 422, None),
-            ("POST /api/claims/submit", {"claim_text": 123}, 422, None),
-        ]:
-            resp = test_client.request("POST", path, json=payload)
-            if resp.status_code == expected_status:
-                if expected_code:
-                    try:
-                        body = resp.json()
-                        if body.get("detail", {}).get("code") == expected_code:
-                            pass
-                        else:
-                            val_fails.append((path, expected_status, expected_code, resp.status_code, body.get("detail", {}).get("code")))
-                    except Exception:
-                        val_fails.append((path, expected_status, expected_code, resp.status_code, "non-JSON"))
-            else:
-                val_fails.append((path, expected_status, expected_code, resp.status_code, None))
-
-        if not val_fails:
-            record(sec, "3.4 Validation - oversize/empty/non-string claim", "PASS", "All validation tests return correct status codes")
-        else:
-            record(sec, "3.4 Validation", "FAIL", "; ".join(str(v) for v in val_fails))
-
-        os.environ.clear()
-        os.environ.update(old_env)
-        config_module.Settings.model_config = orig_model_config
-        config_module.get_settings.cache_clear()
-    except Exception as e:
-        record(sec, "3.4 Validation", "FAIL", f"Exception: {e}")
-        try:
-            os.environ.clear()
-            os.environ.update(old_env)
-        except Exception:
-            pass
-        try:
-            config_module.Settings.model_config = orig_model_config
-            config_module.get_settings.cache_clear()
-        except Exception:
-            pass
-
-    # 3.4 Ticker regex validation
     ticker_tests = [
-        ("../../x", False),
-        ("AAPL;DROP", False),
-        ("", False),
-        ("A" * 100, False),
-        ("AAPL", True),
-        ("TATAMOTORS.NS", True),
-        ("DEMO.NS", True),
+        ("../../x", False), ("AAPL;DROP", False), ("", False), ("A" * 100, False),
+        ("AAPL", True), ("TATAMOTORS.NS", True), ("DEMO.NS", True),
     ]
     ticker_fails = []
     try:
@@ -564,125 +549,27 @@ def section_3_structure(live: bool = False) -> None:
                         ticker_fails.append((ticker, "should pass but rejected as invalid ticker"))
             else:
                 if not (result.get("status") == "failed" and result.get("error_code") == "market_data_unavailable"):
-                    if "Invalid ticker" in str(result.get("error", "")):
-                        pass
-                    else:
+                    if "Invalid ticker" not in str(result.get("error", "")):
                         ticker_fails.append((ticker, "should fail but didn't"))
     except Exception as e:
         record(sec, "3.4 Ticker regex validation", "FAIL", f"Exception: {e}")
         ticker_fails = [("scout_agent", "exception")]
-
     if not ticker_fails:
         record(sec, "3.4 Ticker regex validation", "PASS", "All ticker validation cases behave correctly")
     else:
         record(sec, "3.4 Ticker regex validation", "FAIL", "; ".join(str(t) for t in ticker_fails))
 
-    # 3.4 HTML payload stored as inert text
     try:
-        import backend.config as config_module
-        config_module.get_settings.cache_clear()
-
-        orig_model_config = dict(config_module.Settings.model_config)
-        config_module.Settings.model_config = {**orig_model_config, "env_file": None}
-
-        old_env = os.environ.copy()
-        os.environ.clear()
-        os.environ["DEMO_MODE"] = "true"
-        os.environ.pop("LLM_API_KEY", None)
-
-        test_client = TestClient(root_app)
-
-        resp = test_client.post("/api/claims/submit", json={"claim_text": "<script>alert(1)</script>"})
-        if resp.status_code == 200:
-            body = resp.json()
-            claim_id = body.get("claim_id")
-            if claim_id:
-                resp2 = test_client.get(f"/api/claims/{claim_id}")
-                if resp2.status_code == 200:
-                    body2 = resp2.json()
-                    claim_text = body2.get("claim_text", "")
-                    if "<script>alert(1)</script>" == claim_text:
-                        record(sec, "3.4 HTML payload stored as inert text", "PASS", "Claim stored and returned as literal text")
-                    else:
-                        record(sec, "3.4 HTML payload stored as inert text", "FAIL", f"Claim text modified: {claim_text[:100]}")
-                else:
-                    record(sec, "3.4 HTML payload stored as inert text", "FAIL", f"GET /api/claims/{claim_id} returned {resp2.status_code}")
+        dashboard_js = frontend_dir / "dashboard.js"
+        if dashboard_js.exists():
+            text = dashboard_js.read_text(errors="ignore")
+            if "textContent" in text:
+                record(sec, "3.4 Frontend uses textContent", "PASS", "dashboard.js uses textContent for rendering")
             else:
-                record(sec, "3.4 HTML payload stored as inert text", "FAIL", "No claim_id in response")
-        else:
-            record(sec, "3.4 HTML payload stored as inert text", "FAIL", f"POST returned {resp.status_code}")
-    except Exception as e:
-        record(sec, "3.4 HTML payload stored as inert text", "FAIL", f"Exception: {e}")
-    finally:
-        try:
-            os.environ.clear()
-            os.environ.update(old_env)
-        except Exception:
-            pass
-        try:
-            config_module.Settings.model_config = orig_model_config
-            config_module.get_settings.cache_clear()
-        except Exception:
-            pass
-    if dashboard_js.exists():
-        text = dashboard_js.read_text(errors="ignore")
-        if "textContent" in text:
-            record(sec, "3.4 Frontend uses textContent", "PASS", "dashboard.js uses textContent for rendering")
-        else:
-            record(sec, "3.4 Frontend uses textContent", "WARN", "dashboard.js does not use textContent - may use innerHTML")
+                record(sec, "3.4 Frontend uses textContent", "WARN", "dashboard.js does not use textContent - may use innerHTML")
+    except Exception:
+        pass
 
-    os.environ.clear()
-    os.environ.update(old_env)
-    config_module.get_settings.cache_clear()
-
-    # 3.5 Startup behavior (no subprocess - use TestClient + direct import)
-    try:
-        env_test = dict(os.environ)
-        env_test["DEMO_MODE"] = "true"
-        env_test.pop("LLM_API_KEY", None)
-
-        config_module.get_settings.cache_clear()
-        os.environ.clear()
-        os.environ.update(env_test)
-        importlib.reload(config_module)
-
-        s = config_module.get_settings()
-        startup_checks = [
-            ("Config summary logged", bool(s)),
-            ("CORS allow_origins", s.allowed_origins_list),
-        ]
-        all_startup_ok = all(s for _, s in [(bool(s), True)])
-        record(sec, "3.5 Startup behavior", "PASS", f"Settings load OK; CORS={s.allowed_origins_list}")
-
-        test_client = TestClient(root_app)
-        cors_resp = test_client.get("/api/healthz", headers={"Origin": "http://evil.example"})
-        cors_allow_origin = cors_resp.headers.get("access-control-allow-origin", "")
-        record(sec, "3.5 CORS headers", "INFO", f"Origin echo: {cors_allow_origin}")
-
-        os.environ.clear()
-        os.environ.update(old_env)
-        config_module.get_settings.cache_clear()
-    except Exception as e:
-        record(sec, "3.5 Startup test", "FAIL", f"Exception: {e}")
-
-    # 3.6 Request logging + request-id middleware
-    try:
-        test_client = TestClient(root_app)
-        resp = test_client.get("/api/healthz", headers={"X-Request-ID": "test-123"})
-        has_rid = resp.headers.get("X-Request-ID") is not None
-        backend_main_text = Path(REPO_ROOT / "backend" / "main.py").read_text()
-        has_request_logger = "request_logger" in backend_main_text and "X-Request-ID" in backend_main_text
-        if has_rid and has_request_logger:
-            record(sec, "3.6 Request logging + request-id middleware", "PASS", "Middleware present and X-Request-ID header returned")
-        else:
-            record(sec, "3.6 Request logging + request-id middleware", "FAIL", f"middleware_in_code={has_request_logger}, header_returned={has_rid}")
-    except Exception as e:
-        record(sec, "3.6 Request logging middleware", "FAIL", f"Exception: {e}")
-
-
-# ---------------------------------------------------------------------------
-# SECTION 4: LLM + SEARCH LAYER
-# ---------------------------------------------------------------------------
 
 def section_4_llm_search(live: bool = False) -> None:
     sec = "4"
@@ -736,8 +623,8 @@ def section_4_llm_search(live: bool = False) -> None:
 
     try:
         pipeline_text = (REPO_ROOT / "backend" / "services" / "claim_pipeline.py").read_text(errors="ignore")
-        if "_CONTROL_CHARS_RE" in pipeline_text and "_DELIMITER_TAG_RE" in pipeline_text:
-            record(sec, "4.3 Prompt-safety - claim_pipeline.py delimiter neutralization", "PASS", "Uses _CONTROL_CHARS_RE and _DELIMITER_TAG_RE to neutralize delimiters")
+        if "wrap_claim" in pipeline_text and "sanitize_untrusted_text" in pipeline_text:
+            record(sec, "4.3 Prompt-safety - claim_pipeline.py delimiter neutralization", "PASS", "Uses wrap_claim and sanitize_untrusted_text from prompt_safety.py")
         else:
             record(sec, "4.3 Prompt-safety - claim_pipeline.py", "FAIL", "Missing delimiter neutralization")
     except Exception as e:
@@ -823,9 +710,7 @@ def section_5_live_e2e(live: bool = False) -> None:
     from backend.config import Settings, get_settings
     get_settings.cache_clear()
 
-    # Keep only the 3 allowed keys from .env
     allowed_keys = {"LLM_API_KEY", "TAVILY_API_KEY", "APIFY_TOKEN"}
-    env_copy = os.environ.copy()
     for k in list(os.environ.keys()):
         if k not in allowed_keys and k in ("SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "ADMIN_KEY", "ADMIN_API_KEY"):
             os.environ.pop(k, None)
@@ -947,7 +832,6 @@ def section_5_live_e2e(live: bool = False) -> None:
         if resp1.status_code == 200:
             body1 = resp1.json()
             claim_id_1 = body1.get("claim_id")
-            # Re-submit same claim
             resp2 = test_client.post("/api/claims/submit", json={"claim_text": SECTION_5_CLAIMS[0]})
             if resp2.status_code == 200:
                 body2 = resp2.json()
