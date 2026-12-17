@@ -1,52 +1,26 @@
-"""Generate ENDPOINTS_MAP.md from the root FastAPI app + mounted backend app OpenAPI specs."""
+"""Regenerate ENDPOINTS_MAP.md from app.openapi()."""
 
 import sys
 from pathlib import Path
-from collections import defaultdict
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from main import app as root_app  # noqa: E402
-from backend.main import app as backend_app  # noqa: E402
+from fastapi.testclient import TestClient
+from main import app
 
+client = TestClient(app)
+resp = client.get("/api/openapi.json")
+schema = resp.json()
 
-def collect_routes(app_instance, prefix=""):
-    """Extract (method, path, tags, summary) from an app's OpenAPI spec."""
-    openapi = app_instance.openapi()
-    paths = openapi.get("paths", {})
-    routes = []
-    for path, methods in paths.items():
-        for method, details in methods.items():
-            if method in ("get", "post", "put", "delete", "patch", "options", "head"):
-                summary = (
-                    details.get("summary")
-                    or details.get("description")
-                    or ""
-                )
-                tags = details.get("tags", [])
-                tag_str = ",".join(tags) if tags else ""
-                full_path = prefix + path if prefix else path
-                routes.append((method.upper(), full_path, tag_str, summary.strip().replace("\n", " ")[:80]))
-    return routes
-
-
-# Root app routes (frontend pages)
-root_routes = collect_routes(root_app)
-
-# Backend app routes (API), prefixed with /api
-api_routes = collect_routes(backend_app, prefix="/api")
-
-all_routes = root_routes + api_routes
-all_routes.sort(key=lambda r: (r[1], r[0]))
-
-# Build the markdown
 lines = []
-lines.append("# Aegis Enterprise - Complete Endpoint Map")
+lines.append("# AegisProtocol - Endpoint Map")
 lines.append("")
-lines.append("## Server: http://127.0.0.1:8000")
+lines.append("# Server: http://127.0.0.1:8000")
 lines.append("")
 lines.append("---")
 lines.append("")
+
+# Frontend routes (served by root app)
 lines.append("## Frontend Routes")
 lines.append("")
 lines.append("### Main Pages (served by root app)")
@@ -68,60 +42,45 @@ lines.append("- `GET /static/*` → All frontend files (CSS, JS, images)")
 lines.append("")
 lines.append("---")
 lines.append("")
+
+# Backend API routes from OpenAPI
 lines.append("## Backend API Routes (Prefix: /api, mounted at root /api)")
 lines.append("")
 lines.append("Auto-generated from `app.openapi()`. The backend `backend/main.py` mounts")
 lines.append("under `/api`, so route paths below include the `/api` prefix as seen by clients.")
 lines.append("")
 
-# Group by tags
-by_tag = defaultdict(list)
-for method, path, tags, summary in all_routes:
-    tag_list = [t for t in tags.split(",") if t]
-    if not tag_list:
-        tag_list = ["frontend"]
-    for tag in tag_list:
-        by_tag[tag].append((method, path, summary))
+# Group routes by tag
+from collections import defaultdict
 
-for tag in sorted(by_tag.keys()):
+tagged_routes = defaultdict(list)
+for path, methods in schema.get("paths", {}).items():
+    for method, spec in methods.items():
+        if method.upper() not in ("GET", "POST", "PUT", "DELETE", "PATCH"):
+            continue
+        tags = spec.get("tags", ["uncategorized"])
+        for tag in tags:
+            tagged_routes[tag].append((method.upper(), path, spec))
+
+# Sort tags for consistent output
+for tag in sorted(tagged_routes.keys()):
     lines.append(f"### {tag.title()}")
     lines.append("")
-    for method, path, summary in sorted(by_tag[tag], key=lambda r: (r[1], r[0])):
-        lines.append(f"- `{method} {path}` → {summary}")
+    for method, path, spec in sorted(tagged_routes[tag], key=lambda x: (x[1], x[0])):
+        lines.append(f"- `{method.upper()} {path}` → {spec.get('summary', '')}")
     lines.append("")
 
-# Double-prefix check
-double_api = [r for r in all_routes if "/api/api" in r[1]]
-if double_api:
-    lines.append("## WARNING: Double-Prefix Routes")
-    lines.append("")
-    for method, path, tags, summary in double_api:
-        lines.append(f"- `{method} {path}` → {summary}")
-    lines.append("")
-
-# Duplicate check
-seen = set()
-dupes = []
-for method, path, tags, summary in all_routes:
-    key = (method, path)
-    if key in seen:
-        dupes.append(key)
-    seen.add(key)
-if dupes:
-    lines.append("## WARNING: Duplicate Routes")
-    lines.append("")
-    for method, path in dupes:
-        lines.append(f"- `{method} {path}`")
-    lines.append("")
-
+lines.append("")
 lines.append("---")
 lines.append("")
+
+# Environment variables
 lines.append("## Environment Variables Required")
 lines.append("")
 lines.append("```env")
 lines.append("# LLM (OpenAI-compatible / Groq)")
 lines.append("LLM_BASE_URL=https://api.groq.com/openai/v1")
-lines.append("LLM_API_KEY=your_key")
+lines.append("LLM_API_KEY=your_llm_api_key_here")
 lines.append("LLM_MODEL=openai/gpt-oss-120b")
 lines.append("LLM_FALLBACK_MODEL=openai/gpt-oss-20b")
 lines.append("")
@@ -130,11 +89,13 @@ lines.append("TAVILY_API_KEY=your_tavily_api_key_here")
 lines.append("")
 lines.append("# Supabase")
 lines.append("SUPABASE_URL=https://your-project.supabase.co")
-lines.append("SUPABASE_SERVICE_ROLE_KEY=your_key")
+lines.append("SUPABASE_SERVICE_ROLE_KEY=your_service_role_key")
 lines.append("```")
 lines.append("")
 lines.append("---")
 lines.append("")
+
+# Error codes
 lines.append("## LLM & Validation Error Codes")
 lines.append("")
 lines.append("| HTTP Status | `detail.code` | Meaning |")
@@ -148,6 +109,8 @@ lines.append("| `504` | `llm_timeout` | LLM provider timed out after retries |")
 lines.append("")
 lines.append("---")
 lines.append("")
+
+# Quick start
 lines.append("## Quick Start")
 lines.append("")
 lines.append("```bash")
@@ -162,14 +125,6 @@ lines.append("http://127.0.0.1:8000/api/docs")
 lines.append("http://127.0.0.1:8000/api/openapi.json")
 lines.append("```")
 
-output = "\n".join(lines) + "\n"
-Path("ENDPOINTS_MAP.md").write_text(output, encoding="utf-8")
-print(f"Generated ENDPOINTS_MAP.md with {len(all_routes)} routes")
-
-# Console verification
-print("\nMethod | Path | Tags | Summary")
-print("-------|------|------|--------")
-for method, path, tags, summary in all_routes:
-    print(f"{method} | {path} | {tags} | {summary}")
-
-print(f"\nOK: {len(all_routes)} routes, {len(double_api)} double-prefix, {len(dupes)} duplicates")
+with open("ENDPOINTS_MAP.md", "w", encoding="utf-8") as f:
+    f.write("\n".join(lines))
+print("ENDPOINTS_MAP.md regenerated from OpenAPI spec")

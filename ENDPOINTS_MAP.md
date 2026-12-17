@@ -1,6 +1,6 @@
-# Aegis Enterprise - Complete Endpoint Map
+# AegisProtocol - Endpoint Map
 
-## Server: http://127.0.0.1:8000
+# Server: http://127.0.0.1:8000
 
 ---
 
@@ -32,49 +32,35 @@ under `/api`, so route paths below include the `/api` prefix as seen by clients.
 
 ### Agents
 
-- `POST /api/defense/generate` → Generate Defense Endpoint
-- `POST /api/personal/scan` → Personal Watch Scan
-- `POST /api/scout/analyze` → Analyze Stock Live
-- `GET /api/trending-news` → Get Trending News
-- `POST /api/trending/scan` → Trending Scan
+- `POST /defense/generate` → Generate Defense Endpoint
+- `POST /personal/scan` → Personal Watch Scan
+- `POST /scout/analyze` → Analyze Stock Live
+- `GET /trending-news` → Get Trending News
+- `POST /trending/scan` → Trending Scan
 
 ### Claims
 
-- `GET /api/claims` → List All Claims
-- `POST /api/claims/submit` → Submit Claim
-- `GET /api/claims/{claim_id}` → Get Claim Status
+- `GET /claims` → List All Claims
+- `POST /claims/submit` → Submit Claim
+- `GET /claims/{claim_id}` → Get Claim Status
 
 ### Dashboard
 
-- `GET /api/dashboard/claims` → Get Dashboard Claims
-- `GET /api/dashboard/debug` → Dashboard Debug
-- `POST /api/explain-claim` → Explain Claim
-
-### Frontend
-
-- `GET /` → Index
-- `GET /about` → About Page
-- `GET /agents` → Agents Page
-- `GET /brandshield-agent` → Brandshield Agent Page
-- `GET /dashboard` → Dashboard Page
-- `GET /dashboard.css` → Serve Dashboard Css
-- `GET /dashboard.js` → Serve Dashboard Js
-- `GET /personal-watch-agent` → Personal Watch Agent Page
-- `GET /scout-agent` → Scout Agent Page
-- `GET /status` → Status Page
-- `GET /submit` → Submit Page
-- `GET /trending-agent` → Trending Agent Page
+- `GET /dashboard/claims` → Get Dashboard Claims
+- `GET /dashboard/debug` → Dashboard Debug
+- `POST /explain-claim` → Explain Claim
 
 ### Health
 
-- `GET /api/healthz` → Healthz
-- `GET /api/readyz` → Readyz
+- `GET /healthz` → Healthz
+- `GET /readyz` → Readyz
 
 ### War_Room
 
-- `POST /api/deploy-response` → Deploy Response
-- `GET /api/feed/live` → Get Live Feed
-- `GET /api/war-room/signals` → Get War Room Signals
+- `POST /deploy-response` → Deploy Response
+- `GET /feed/live` → Get Live Feed
+- `GET /war-room/signals` → Get War Room Signals
+
 
 ---
 
@@ -83,7 +69,7 @@ under `/api`, so route paths below include the `/api` prefix as seen by clients.
 ```env
 # LLM (OpenAI-compatible / Groq)
 LLM_BASE_URL=https://api.groq.com/openai/v1
-LLM_API_KEY=your_key
+LLM_API_KEY=your_llm_api_key_here
 LLM_MODEL=openai/gpt-oss-120b
 LLM_FALLBACK_MODEL=openai/gpt-oss-20b
 
@@ -92,7 +78,7 @@ TAVILY_API_KEY=your_tavily_api_key_here
 
 # Supabase
 SUPABASE_URL=https://your-project.supabase.co
-SUPABASE_SERVICE_ROLE_KEY=your_key
+SUPABASE_SERVICE_ROLE_KEY=your_service_role_key
 ```
 
 ---
