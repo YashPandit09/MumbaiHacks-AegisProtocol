@@ -1,13 +1,16 @@
 """Chain-of-thought leak test.
 
 Verifies that the LLM's raw chain-of-thought (reasoning / reasoning_content /
-thinking fields) never leaks into any API response or log line.
+thinking fields) never leaks into any API response body or log record.
 """
 
 from __future__ import annotations
 
+import importlib
 import json
 import logging
+import os
+from types import SimpleNamespace
 from typing import Any, Dict, List
 
 import pytest
@@ -25,46 +28,35 @@ class _CanaryCompletions:
 
     async def create(self, **kwargs):
         self.calls.append(kwargs)
-        # Return a response where reasoning_content contains the canary,
-        # but content is clean.
-        return type(
-            "Response",
-            (),
-            {
-                "choices": [
-                    type(
-                        "Choice",
-                        (),
-                        {
-                            "message": type(
-                                "Message",
-                                (),
-                                {
-                                    "content": "The claim is False.",
-                                    "reasoning_content": f"CHAIN_OF_THOUGHT_CANARY:{self.canary}",
-                                },
-                            )()
-                        },
-                    )()
-                ],
-                "usage": None,
-            },
-        )()
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(
+                        content="The claim is False.",
+                        reasoning_content=f"CHAIN_OF_THOUGHT_CANARY:{self.canary}",
+                        thinking=f"THINKING_CANARY:{self.canary}",
+                    )
+                )
+            ],
+            usage=None,
+        )
 
     async def close(self):
         return None
 
 
 class _CanaryClient:
+    """Fake async client that returns canary-laden completions."""
+
     def __init__(self, canary: str):
-        self.chat = type("Chat", (), {"completions": _CanaryCompletions(canary)})()
+        self.chat = SimpleNamespace(completions=_CanaryCompletions(canary))
 
     async def close(self):
         return None
 
 
-def test_reasoning_content_never_leaks_into_api_response(monkeypatch):
-    """reasoning_content / reasoning / thinking canary must not appear in API responses."""
+def test_cot_leak_never_reaches_api_response(monkeypatch):
+    """reasoning_content / reasoning / thinking canary must not appear in API response."""
     canary = "SECRET_CHAIN_OF_THOUGHT_12345"
 
     monkeypatch.setattr(
@@ -73,23 +65,26 @@ def test_reasoning_content_never_leaks_into_api_response(monkeypatch):
         lambda timeout=None: _CanaryClient(canary),
     )
 
-    # Force Settings to ignore .env
-    from backend.config import Settings, get_settings
+    import backend.config as config_module
 
-    get_settings.cache_clear()
-    orig_mc = dict(Settings.model_config)
-    Settings.model_config = {**orig_mc, "env_file": None}
-    os_env = {}
-    import os
-
-    for k in ("LLM_API_KEY", "DEMO_MODE"):
-        os_env[k] = os.environ.get(k)
-        os.environ[k] = "gsk_test1234567890abcdef" if k == "LLM_API_KEY" else "false"
+    config_module.get_settings.cache_clear()
+    orig_model_config = dict(config_module.Settings.model_config)
+    config_module.Settings.model_config = {
+        **orig_model_config,
+        "env_file": None,
+    }
+    old_env = os.environ.copy()
+    os.environ.clear()
+    os.environ["LLM_API_KEY"] = "gsk_test1234567890abcdef"
+    os.environ["DEMO_MODE"] = "false"
 
     try:
-        from main import app
+        import main as root_main_module
 
-        client = TestClient(app)
+        importlib.reload(config_module)
+        importlib.reload(root_main_module)
+
+        client = TestClient(root_main_module.app)
         resp = client.post(
             "/api/claims/submit",
             json={"claim_text": "The Earth orbits the Sun."},
@@ -100,19 +95,16 @@ def test_reasoning_content_never_leaks_into_api_response(monkeypatch):
             f"Canary {canary!r} leaked into API response: {response_text[:200]}"
         )
         assert "reasoning_content" not in response_text
+        assert "thinking" not in response_text.lower()
         assert '"reasoning"' not in response_text
-        assert '"thinking"' not in response_text
     finally:
-        Settings.model_config = orig_mc
-        get_settings.cache_clear()
-        for k, v in os_env.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
+        os.environ.clear()
+        os.environ.update(old_env)
+        config_module.Settings.model_config = orig_model_config
+        config_module.get_settings.cache_clear()
 
 
-def test_reasoning_content_never_leaks_into_logs(monkeypatch, caplog):
+def test_cot_leak_never_reaches_logs(monkeypatch, caplog):
     """reasoning_content / reasoning / thinking canary must not appear in logs."""
     canary = "SECRET_CHAIN_OF_THOUGHT_67890"
 
@@ -122,36 +114,39 @@ def test_reasoning_content_never_leaks_into_logs(monkeypatch, caplog):
         lambda timeout=None: _CanaryClient(canary),
     )
 
-    from backend.config import Settings, get_settings
+    import backend.config as config_module
 
-    get_settings.cache_clear()
-    orig_mc = dict(Settings.model_config)
-    Settings.model_config = {**orig_mc, "env_file": None}
-    import os
-
-    os_env = {}
-    for k in ("LLM_API_KEY", "DEMO_MODE"):
-        os_env[k] = os.environ.get(k)
-        os.environ[k] = "gsk_test1234567890abcdef" if k == "LLM_API_KEY" else "false"
+    config_module.get_settings.cache_clear()
+    orig_model_config = dict(config_module.Settings.model_config)
+    config_module.Settings.model_config = {
+        **orig_model_config,
+        "env_file": None,
+    }
+    old_env = os.environ.copy()
+    os.environ.clear()
+    os.environ["LLM_API_KEY"] = "gsk_test1234567890abcdef"
+    os.environ["DEMO_MODE"] = "false"
 
     try:
-        with caplog.at_level(logging.DEBUG):
-            from main import app
+        import main as root_main_module
 
-            client = TestClient(app)
+        importlib.reload(config_module)
+        importlib.reload(root_main_module)
+
+        with caplog.at_level(logging.DEBUG):
+            client = TestClient(root_main_module.app)
             client.post(
                 "/api/claims/submit",
                 json={"claim_text": "The Earth orbits the Sun."},
             )
 
         log_text = "\n".join(r.getMessage() for r in caplog.records)
-        assert canary not in log_text, f"Canary {canary!r} leaked into logs: {log_text[:500]}"
+        assert canary not in log_text, (
+            f"Canary {canary!r} leaked into logs: {log_text[:500]}"
+        )
         assert "reasoning_content" not in log_text
     finally:
-        Settings.model_config = orig_mc
-        get_settings.cache_clear()
-        for k, v in os_env.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
+        os.environ.clear()
+        os.environ.update(old_env)
+        config_module.Settings.model_config = orig_model_config
+        config_module.get_settings.cache_clear()
