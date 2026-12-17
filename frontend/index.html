@@ -12,6 +12,7 @@
   <link rel="stylesheet" href="/static/theme-extras.css">
   <script src="/static/transitions.js" defer></script>
   <script src="/static/theme-interactive.js" defer></script>
+  <script src="/static/security.js" defer></script>
 </head>
 
 <body>
@@ -170,46 +171,67 @@
       const container = document.getElementById('trendingClaims');
 
       try {
-        console.log('[Homepage] Fetching trending claims from:', `${API_BASE}/dashboard/claims`);
         const res = await fetch(`${API_BASE}/dashboard/claims`);
-        console.log('[Homepage] Response status:', res.status, res.statusText);
 
         if (!res.ok) {
           const errorText = await res.text();
-          console.error('[Homepage] API error:', errorText);
           throw new Error(`API returned ${res.status}: ${errorText}`);
         }
 
         const claims = await res.json();
-        console.log('[Homepage] Received claims:', claims.length, 'total');
 
         // Filter only false claims and get top 6
         const falseClaims = claims.filter(claim => claim.verdict === 'False').slice(0, 6);
-        console.log('[Homepage] False claims found:', falseClaims.length);
 
         if (falseClaims.length === 0) {
-          container.innerHTML = '<p class="no-data">No trending misinformations at the moment.</p>';
+          container.replaceChildren();
+          const p = document.createElement('p');
+          p.className = 'no-data';
+          p.textContent = 'No trending misinformations at the moment.';
+          container.appendChild(p);
           return;
         }
 
-        container.innerHTML = falseClaims.map(claim => `
-          <div class="trending-card">
-            <div class="trending-badge">
-              <span class="badge badge-false">FALSE</span>
-            </div>
-            <h3 class="trending-claim">${claim.claim || claim.claim_text || 'No claim text'}</h3>
-            <p class="trending-reason">Verified as false by our AI system.</p>
-            <div class="trending-footer">
-              <span class="trending-date">Recently verified</span>
-            </div>
-          </div>
-        `).join('');
+        container.replaceChildren();
+        falseClaims.forEach(claim => {
+          const card = document.createElement('div');
+          card.className = 'trending-card';
 
-        console.log('[Homepage] Successfully rendered', falseClaims.length, 'trending cards');
+          const badgeDiv = document.createElement('div');
+          badgeDiv.className = 'trending-badge';
+          const badge = document.createElement('span');
+          badge.className = 'badge badge-false';
+          badge.textContent = 'FALSE';
+          badgeDiv.appendChild(badge);
+          card.appendChild(badgeDiv);
+
+          const h3 = document.createElement('h3');
+          h3.className = 'trending-claim';
+          h3.textContent = claim.claim || claim.claim_text || 'No claim text';
+          card.appendChild(h3);
+
+          const p = document.createElement('p');
+          p.className = 'trending-reason';
+          p.textContent = 'Verified as false by our AI system.';
+          card.appendChild(p);
+
+          const footer = document.createElement('div');
+          footer.className = 'trending-footer';
+          const span = document.createElement('span');
+          span.className = 'trending-date';
+          span.textContent = 'Recently verified';
+          footer.appendChild(span);
+          card.appendChild(footer);
+
+          container.appendChild(card);
+        });
 
       } catch (err) {
-        console.error('[Homepage] Error details:', err);
-        container.innerHTML = `<p class="error-msg">Unable to load trending misinformations: ${err.message}</p>`;
+        container.replaceChildren();
+        const p = document.createElement('p');
+        p.className = 'error-msg';
+        p.textContent = 'Unable to load trending misinformations: ' + escapeHtml(String(err.message));
+        container.appendChild(p);
       }
     }
 

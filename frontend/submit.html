@@ -12,6 +12,7 @@
   <link rel="stylesheet" href="/static/theme-extras.css">
   <script src="/static/transitions.js" defer></script>
   <script src="/static/theme-interactive.js" defer></script>
+  <script src="/static/security.js" defer></script>
 </head>
 
 <body>
@@ -140,25 +141,59 @@
 
         if (data.is_new === false) {
           // Existing claim
-          resultContent.innerHTML = `
-            <div class="debug-banner info">
-              <p style="margin: 0;"><strong>ℹ️ This claim was already processed!</strong></p>
-              <p style="margin: 0.5rem 0 0 0;">Claim ID: <code>${data.claim_id}</code></p>
-              <p style="margin: 0.5rem 0 0 0;">Status: <span class="badge ${data.status === 'completed' ? 'badge-true' : ''}">${data.status}</span></p>
-            </div>
-          `;
+          resultContent.replaceChildren();
+          const banner = document.createElement('div');
+          banner.className = 'debug-banner info';
+          const p1 = document.createElement('p');
+          p1.style.margin = '0';
+          p1.textContent = 'ℹ️ This claim was already processed!';
+          banner.appendChild(p1);
+          const p2 = document.createElement('p');
+          p2.style.margin = '0.5rem 0 0 0';
+          p2.textContent = 'Claim ID: ';
+          const code = document.createElement('code');
+          code.textContent = data.claim_id;
+          p2.appendChild(code);
+          banner.appendChild(p2);
+          const p3 = document.createElement('p');
+          p3.style.margin = '0.5rem 0 0 0';
+          p3.textContent = 'Status: ';
+          const badge = document.createElement('span');
+          badge.className = 'badge ' + (data.status === 'completed' ? 'badge-true' : '');
+          badge.textContent = data.status;
+          p3.appendChild(badge);
+          banner.appendChild(p3);
+          resultContent.appendChild(banner);
         } else {
           // New claim
-          resultContent.innerHTML = `
-            <div class="debug-banner info">
-              <p style="margin: 0;"><strong>✅ Claim submitted successfully!</strong></p>
-              <p style="margin: 0.5rem 0 0 0;">Claim ID: <code>${data.claim_id}</code></p>
-              <p style="margin: 0.5rem 0 0 0;">Status: <span class="badge">${data.status}</span></p>
-              <p style="margin: 0.75rem 0 0 0; font-size: 0.875rem;">
-                Our AI agents are now analyzing your claim. This typically takes 10-30 seconds.
-              </p>
-            </div>
-          `;
+          resultContent.replaceChildren();
+          const banner = document.createElement('div');
+          banner.className = 'debug-banner info';
+          const p1 = document.createElement('p');
+          p1.style.margin = '0';
+          p1.textContent = '✅ Claim submitted successfully!';
+          banner.appendChild(p1);
+          const p2 = document.createElement('p');
+          p2.style.margin = '0.5rem 0 0 0';
+          p2.textContent = 'Claim ID: ';
+          const code2 = document.createElement('code');
+          code2.textContent = data.claim_id;
+          p2.appendChild(code2);
+          banner.appendChild(p2);
+          const p3 = document.createElement('p');
+          p3.style.margin = '0.5rem 0 0 0';
+          p3.textContent = 'Status: ';
+          const badge2 = document.createElement('span');
+          badge2.className = 'badge';
+          badge2.textContent = data.status;
+          p3.appendChild(badge2);
+          banner.appendChild(p3);
+          const p4 = document.createElement('p');
+          p4.style.margin = '0.75rem 0 0 0';
+          p4.style.fontSize = '0.875rem';
+          p4.textContent = 'Our AI agents are now analyzing your claim. This typically takes 10-30 seconds.';
+          banner.appendChild(p4);
+          resultContent.appendChild(banner);
         }
 
         resultActions.style.display = 'block';
@@ -168,11 +203,11 @@
 
       } catch (err) {
         resultCard.style.display = 'block';
-        resultContent.innerHTML = `
-          <div class="debug-banner error">
-            ❌ Error submitting claim: ${err.message}. Please try again.
-          </div>
-        `;
+        resultContent.replaceChildren();
+        const banner = document.createElement('div');
+        banner.className = 'debug-banner error';
+        banner.textContent = '❌ Error submitting claim: ' + escapeHtml(String(err.message)) + '. Please try again.';
+        resultContent.appendChild(banner);
         resultActions.style.display = 'none';
       } finally {
         submitBtn.disabled = false;
