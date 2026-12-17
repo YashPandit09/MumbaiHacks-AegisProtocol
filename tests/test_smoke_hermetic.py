@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from backend.agents.personal_agent import PersonalWatchAgent
 from backend.agents.trending_agent import TrendingAgent
-from backend.config import Settings
+from backend.config import Settings, get_settings
 from backend.routers import agents as agents_router
 from backend.routers import claims as claims_router
 from backend.routers import dashboard as dashboard_router
@@ -21,13 +21,14 @@ from scripts.smoke_routes import run_and_validate
 def _patch_all_settings(monkeypatch, settings_obj: Settings) -> None:
     monkeypatch.setattr(llm_client, "get_settings", lambda: settings_obj)
     monkeypatch.setattr(search_client, "get_settings", lambda: settings_obj)
-    monkeypatch.setattr(agents_router, "settings", settings_obj)
-    monkeypatch.setattr(claims_router, "settings", settings_obj)
-    monkeypatch.setattr(dashboard_router, "settings", settings_obj)
-    monkeypatch.setattr(health_router, "settings", settings_obj)
-    monkeypatch.setattr(intel_mod, "settings", settings_obj)
+    monkeypatch.setattr(agents_router, "get_settings", lambda: settings_obj)
+    monkeypatch.setattr(claims_router, "get_settings", lambda: settings_obj)
+    monkeypatch.setattr(dashboard_router, "get_settings", lambda: settings_obj)
+    monkeypatch.setattr(health_router, "get_settings", lambda: settings_obj)
+    monkeypatch.setattr(intel_mod, "get_settings", lambda: settings_obj)
+    get_settings.cache_clear()
     from backend.agents import research_agent as ra_mod
-    monkeypatch.setattr(ra_mod, "settings", settings_obj)
+    monkeypatch.setattr(ra_mod, "get_settings", lambda: settings_obj)
     if dashboard_router._research_agent is not None:
         dashboard_router._research_agent = ra_mod.ResearchAgent()
 

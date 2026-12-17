@@ -7,7 +7,7 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from backend.config import Settings
+from backend.config import Settings, get_settings
 from backend.db import database as db
 from backend.services import claim_pipeline
 from backend.services.search_client import SearchResult, SearchUnavailable
@@ -222,7 +222,8 @@ async def test_full_claim_flow_completed_and_failed(monkeypatch):
     """Full claim flow: completed persists all evidence URLs; failed records safe message."""
     from main import app
 
-    monkeypatch.setattr(db, "supabase", None)
+    db.get_supabase_client.cache_clear()
+    monkeypatch.setattr(db, "get_supabase_client", lambda: None)
     db._mem_claims.clear()
     db._mem_evidence.clear()
 
@@ -294,9 +295,10 @@ def test_max_claim_chars_returns_422(monkeypatch):
 
     monkeypatch.setattr(
         claims_router,
-        "settings",
-        Settings(LLM_API_KEY="gsk_test1234567890abcdef", MAX_CLAIM_CHARS=20),
+        "get_settings",
+        lambda: Settings(LLM_API_KEY="gsk_test1234567890abcdef", MAX_CLAIM_CHARS=20),
     )
+    get_settings.cache_clear()
     client = TestClient(app)
     resp = client.post("/api/claims/submit", json={"claim_text": "x" * 21})
     assert resp.status_code == 422

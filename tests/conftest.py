@@ -68,8 +68,6 @@ def _hermetic_test_env():
     (1) Removes all provider settings env vars so .env values cannot leak in.
     (2) Forces Settings to ignore the .env file by clearing model_config env_file.
     (3) Clears the cached get_settings() so new Settings() calls use test values.
-    (4) Resets module-level settings/supabase in modules that cached get_settings()
-        at import time (database.py, backend/main.py).
     """
     orig_env = {k: os.environ.get(k) for k in _SENSITIVE_ENV_VARS}
     for k in _SENSITIVE_ENV_VARS:
@@ -86,19 +84,6 @@ def _hermetic_test_env():
 
     # Clear cached get_settings()
     get_settings.cache_clear()
-
-    # Reset module-level settings/supabase in modules that cached get_settings() at import time
-    import backend.db.database as _db_mod
-
-    _db_mod.settings = Settings(_env_file=None)
-    _db_mod.supabase = None
-
-    try:
-        import backend.main as _bm_mod
-
-        _bm_mod.settings = Settings(_env_file=None)
-    except ImportError:
-        pass
 
     yield
 

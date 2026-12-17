@@ -102,12 +102,14 @@ async def test_3x_timeout_raises_llm_timeout_and_504_in_router(monkeypatch, fake
     # Verify HTTP 504 mapping through FastAPI router
     from main import app
     from backend.routers import agents as agents_router
+    from backend.config import get_settings
 
     monkeypatch.setattr(
         agents_router,
-        "settings",
-        Settings(LLM_API_KEY="gsk_testkey1234567890"),
+        "get_settings",
+        lambda: Settings(LLM_API_KEY="gsk_testkey1234567890"),
     )
+    get_settings.cache_clear()
 
     async def raise_timeout(_):
         raise llm_client.LLMTimeout("timed out")
@@ -156,12 +158,14 @@ async def test_invalid_json_twice_raises_response_error_and_502_in_router(
 
     from main import app
     from backend.routers import agents as agents_router
+    from backend.config import get_settings
 
     monkeypatch.setattr(
         agents_router,
-        "settings",
-        Settings(LLM_API_KEY="gsk_testkey1234567890"),
+        "get_settings",
+        lambda: Settings(LLM_API_KEY="gsk_testkey1234567890"),
     )
+    get_settings.cache_clear()
 
     async def raise_bad_resp(_):
         raise llm_client.LLMResponseError("bad json")
@@ -267,12 +271,14 @@ async def test_401_403_raises_llm_auth_error_logs_operator_and_503_in_router(
     # Router mapping -> 503 {"detail": {"code": "llm_auth_failed", ...}}
     from main import app
     from backend.routers import agents as agents_router
+    from backend.config import get_settings
 
     monkeypatch.setattr(
         agents_router,
-        "settings",
-        Settings(_env_file=None, LLM_API_KEY=secret_key),
+        "get_settings",
+        lambda: Settings(_env_file=None, LLM_API_KEY=secret_key),
     )
+    get_settings.cache_clear()
 
     async def raise_auth(_):
         raise llm_client.LLMAuthError("LLM provider rejected the API key.")
