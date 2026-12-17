@@ -17,7 +17,6 @@ from apify_client import ApifyClient
 
 from backend.config import get_settings
 
-settings = get_settings()
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +25,7 @@ class TrendingAgent:
     """Fetches raw data for Bollywood assets from Apify and Google News."""
 
     def __init__(self, client: Optional[ApifyClient] = None) -> None:
+        settings = get_settings()
         token = settings.APIFY_TOKEN.get_secret_value() if settings.has_apify else None
         if client:
             self.client = client

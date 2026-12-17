@@ -15,7 +15,6 @@ from pydantic import BaseModel, Field
 from backend.config import get_settings
 from backend.services.llm_client import LLMError, generate_json
 
-settings = get_settings()
 logger = logging.getLogger(__name__)
 
 
@@ -32,14 +31,15 @@ class InvestigatorAgent:
     """Agent responsible for investigating claims and providing structured verdicts."""
 
     def __init__(self) -> None:
-        if settings.has_llm:
-            logger.info("[InvestigatorAgent] Initialized with model=%s", settings.LLM_MODEL)
+        s = get_settings()
+        if s.has_llm:
+            logger.info("[InvestigatorAgent] Initialized with model=%s", s.LLM_MODEL)
         else:
             logger.info("[InvestigatorAgent] Initialized without LLM_API_KEY")
 
     def can_process(self) -> bool:
         """Return True if an LLM API key is available for live calls."""
-        return settings.has_llm
+        return get_settings().has_llm
 
     async def investigate(self, claim_text: str, evidence_json: Dict) -> Dict:
         """Investigate a claim and return a structured verdict dict."""
@@ -49,7 +49,8 @@ class InvestigatorAgent:
             "reasoning": "Unable to determine verdict due to insufficient or unclear evidence.",
             "severity": "Medium",
         }
-        if settings.DEMO_MODE:
+        s = get_settings()
+        if s.DEMO_MODE:
             fallback_response["demo"] = True
 
         if not self.can_process():

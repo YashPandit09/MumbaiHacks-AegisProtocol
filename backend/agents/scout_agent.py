@@ -18,7 +18,6 @@ import yfinance as yf
 
 from backend.config import get_settings
 
-settings = get_settings()
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)

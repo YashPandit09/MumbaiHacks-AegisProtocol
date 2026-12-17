@@ -10,14 +10,16 @@ import pandas as pd
 
 from backend.config import get_settings
 
-settings = get_settings()
 logger = logging.getLogger(__name__)
+
+def _get_scan_limit() -> int:
+    return get_settings().DASHBOARD_SCAN_LIMIT
 
 def _stream_sample_csv(csv_path: str, n: int) -> pd.DataFrame:
     chunksize = 10000
     reservoir: List[Dict] = []
     total_seen = 0
-    scan_limit = settings.DASHBOARD_SCAN_LIMIT
+    scan_limit = _get_scan_limit()
     
     try_encodings = ["utf-8", "latin-1"]
     for enc in try_encodings:
@@ -67,7 +69,7 @@ def _stream_sample_zip(zip_path: str, n: int) -> pd.DataFrame:
     chunksize = 10000
     reservoir: List[Dict] = []
     total_seen = 0
-    scan_limit = settings.DASHBOARD_SCAN_LIMIT
+    scan_limit = _get_scan_limit()
 
     with zipfile.ZipFile(zip_path, 'r') as z:
         # Pick first CSV inside the zip

@@ -21,7 +21,6 @@ from backend.services.dashboard_loader import (
 from backend.agents.research_agent import ResearchAgent
 from backend.services.llm_client import LLMError
 
-settings = get_settings()
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["dashboard"])
@@ -47,6 +46,7 @@ async def get_dashboard_claims(fresh: bool = False):
             claims = load_random_dashboard_claims(n=15)
         else:
             logger.info("[API] Using rotating cache for dashboard claims")
+            settings = get_settings()
             claims = get_dashboard_claims_rotating(
                 n=15,
                 ttl_seconds=settings.DASHBOARD_TTL,
@@ -91,6 +91,7 @@ async def get_dashboard_claims(fresh: bool = False):
 async def dashboard_debug():
     """Debug info for dashboard."""
     try:
+        settings = get_settings()
         claims = get_dashboard_claims_rotating(
             n=15,
             ttl_seconds=settings.DASHBOARD_TTL,

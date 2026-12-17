@@ -3,9 +3,15 @@ Database Module
 
 Supabase database operations for the misinformation detection system.
 Handles all CRUD operations for claims and evidence tables.
+
+The Supabase client is created lazily via get_supabase_client() so that
+module import never depends on Supabase credentials being present. When
+credentials are placeholders or missing, the in-memory path is used and
+no network connection is attempted.
 """
 
 import logging
+from functools import lru_cache
 from typing import Dict, Optional, List, Any
 from supabase import create_client, Client
 import uuid
@@ -13,7 +19,6 @@ from datetime import datetime
 
 from backend.config import get_settings
 
-settings = get_settings()
 
 # Configure logging
 logging.basicConfig(
@@ -23,24 +28,37 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# Initialize Supabase client
-SUPABASE_URL = settings.SUPABASE_URL
-SUPABASE_KEY = settings.SUPABASE_SERVICE_ROLE_KEY
-
-if not settings.has_supabase:
-    logger.warning("[Database] Supabase credentials not configured")
-    supabase: Optional[Client] = None
-else:
-    try:
-        supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
-        logger.info("[Database] Supabase client initialized successfully")
-    except Exception as e:
-        logger.error(f"[Database] Failed to initialize Supabase client: {str(e)}")
-        supabase = None
-
 _mem_claims: Dict[str, Dict] = {}
 _mem_hash_index: Dict[str, str] = {}
 _mem_evidence: Dict[str, List[Dict]] = {}
+
+
+@lru_cache()
+def get_supabase_client() -> Optional[Client]:
+    """Create and cache the Supabase client only when real credentials are present.
+
+    Returns None when credentials are missing or placeholders — callers must
+    fall back to the in-memory store. No network call is made unless the client
+    is actually used for a query.
+    """
+    settings = get_settings()
+    if not settings.has_supabase:
+        logger.info("[Database] Supabase credentials not configured — using in-memory store")
+        return None
+    try:
+        client = create_client(
+            settings.SUPABASE_URL, settings.SUPABASE_SERVICE_ROLE_KEY
+        )
+        logger.info("[Database] Supabase client initialized successfully")
+        return client
+    except Exception as e:
+        logger.error(f"[Database] Failed to initialize Supabase client: {str(e)}")
+        return None
+
+
+def _get_supabase() -> Optional[Client]:
+    """Return the cached Supabase client (None if not configured)."""
+    return get_supabase_client()
 
 
 def insert_claim(claim_hash: str, claim_text: str, normalized_text: str) -> Dict:
@@ -61,7 +79,7 @@ def insert_claim(claim_hash: str, claim_text: str, normalized_text: str) -> Dict
     logger.info(f"[Database] Inserting claim with hash: {claim_hash}")
     logger.info(f"[Database] Claim text: {claim_text[:100]}...")
     
-    if not supabase:
+    if not _get_supabase():
         claim_id = str(uuid.uuid4())
         now = datetime.utcnow().isoformat()
         row = {
@@ -92,7 +110,10 @@ def insert_claim(claim_hash: str, claim_text: str, normalized_text: str) -> Dict
             "severity": None,
             "reasoning": None
         }
-        response = supabase.table("claims").insert(data).execute()
+        sb = _get_supabase()
+        if sb is None:
+            raise RuntimeError("Supabase client not available")
+        response = sb.table("claims").insert(data).execute()
         if not response.data:
             error_msg = "Failed to insert claim - no data returned"
             logger.error(f"[Database] {error_msg}")
@@ -121,7 +142,7 @@ def get_claim_by_hash(claim_hash: str) -> Optional[Dict]:
     """
     logger.info(f"[Database] Retrieving claim by hash: {claim_hash}")
     
-    if not supabase:
+    if not _get_supabase():
         claim_id = _mem_hash_index.get(claim_hash)
         if claim_id and claim_id in _mem_claims:
             logger.info(f"[Database] [Memory] Claim found with hash: {claim_hash}")
@@ -129,7 +150,10 @@ def get_claim_by_hash(claim_hash: str) -> Optional[Dict]:
         logger.info(f"[Database] [Memory] No claim found with hash: {claim_hash}")
         return None
     try:
-        response = supabase.table("claims").select("*").eq("claim_hash", claim_hash).execute()
+        sb = _get_supabase()
+        if sb is None:
+            raise RuntimeError("Supabase client not available")
+        response = sb.table("claims").select("*").eq("claim_hash", claim_hash).execute()
         if response.data and len(response.data) > 0:
             logger.info(f"[Database] Claim found with hash: {claim_hash}")
             return response.data[0]
@@ -157,7 +181,7 @@ def get_claim_by_id(claim_id: str) -> Optional[Dict]:
     """
     logger.info(f"[Database] Retrieving claim by ID: {claim_id}")
     
-    if not supabase:
+    if not _get_supabase():
         row = _mem_claims.get(claim_id)
         if row:
             logger.info(f"[Database] [Memory] Claim found with ID: {claim_id}")
@@ -165,7 +189,10 @@ def get_claim_by_id(claim_id: str) -> Optional[Dict]:
         logger.info(f"[Database] [Memory] No claim found with ID: {claim_id}")
         return None
     try:
-        response = supabase.table("claims").select("*").eq("id", claim_id).execute()
+        sb = _get_supabase()
+        if sb is None:
+            raise RuntimeError("Supabase client not available")
+        response = sb.table("claims").select("*").eq("id", claim_id).execute()
         if response.data and len(response.data) > 0:
             logger.info(f"[Database] Claim found with ID: {claim_id}")
             return response.data[0]
@@ -195,7 +222,7 @@ def update_claim_status(claim_id: str, status: str, error: Optional[str] = None)
     """
     logger.info(f"[Database] Updating claim {claim_id} status to: {status}")
     
-    if not supabase:
+    if not _get_supabase():
         row = _mem_claims.get(claim_id)
         if not row:
             error_msg = f"Claim {claim_id} not found"
@@ -208,10 +235,13 @@ def update_claim_status(claim_id: str, status: str, error: Optional[str] = None)
         logger.info(f"[Database] [Memory] Claim {claim_id} status updated successfully")
         return row
     try:
+        sb = _get_supabase()
+        if sb is None:
+            raise RuntimeError("Supabase client not available")
         update_data: Dict[str, object] = {"status": status}
         if error is not None:
             update_data["error_message"] = error
-        response = supabase.table("claims").update(update_data).eq("id", claim_id).execute()
+        response = sb.table("claims").update(update_data).eq("id", claim_id).execute()
         if not response.data:
             error_msg = f"Failed to update claim {claim_id} - no data returned"
             logger.error(f"[Database] {error_msg}")
@@ -280,7 +310,7 @@ def update_claim_final_result(
     logger.info(f"[Database] Updating claim {claim_id} with final results")
     logger.info(f"[Database] Verdict: {verdict}, Confidence: {confidence}, Severity: {severity}")
     
-    if not supabase:
+    if not _get_supabase():
         row = _mem_claims.get(claim_id)
         if not row:
             error_msg = f"Claim {claim_id} not found"
@@ -298,6 +328,9 @@ def update_claim_final_result(
         row["updated_at"] = datetime.utcnow().isoformat()
         logger.info(f"[Database] [Memory] Claim {claim_id} updated with final results successfully")
         return row
+    sb = _get_supabase()
+    if sb is None:
+        raise RuntimeError("Supabase client not available")
     payload = {
         "verdict": verdict,
         "confidence": confidence,
@@ -311,7 +344,7 @@ def update_claim_final_result(
         payload["grounded"] = grounded
     try:
         try:
-            response = supabase.table("claims").update(payload).eq("id", claim_id).execute()
+            response = sb.table("claims").update(payload).eq("id", claim_id).execute()
         except Exception as col_err:
             if ("search_provider" in payload or "grounded" in payload) and (
                 "column" in str(col_err).lower() or "schema" in str(col_err).lower()
@@ -360,7 +393,7 @@ def insert_evidence_bulk(
     global _missing_evidence_cols_warned
     logger.info(f"[Database] Inserting {len(items)} evidence items for claim: {claim_id}")
 
-    if not supabase:
+    if not _get_supabase():
         inserted: List[Dict] = []
         for item in items:
             ev = {
@@ -378,6 +411,9 @@ def insert_evidence_bulk(
         logger.info(f"[Database] [Memory] Inserted {len(inserted)} evidence items for claim {claim_id}")
         return inserted
 
+    sb = _get_supabase()
+    if sb is None:
+        raise RuntimeError("Supabase client not available")
     inserted: List[Dict] = []
     for item in items:
         stance_value = _to_db_stance(item.get("stance"))
@@ -391,7 +427,7 @@ def insert_evidence_bulk(
             "stance": stance_value,
         }
         try:
-            response = supabase.table("evidence").insert(full_data).execute()
+            response = sb.table("evidence").insert(full_data).execute()
             if response.data:
                 inserted.append(response.data[0])
         except Exception as e:
@@ -451,7 +487,7 @@ def insert_evidence(
     logger.info(f"[Database] Inserting evidence for claim: {claim_id}")
     logger.info(f"[Database] Stance: {stance}, Source: {source_url or 'None'}")
     
-    if not supabase:
+    if not _get_supabase():
         ev = {
             "id": str(uuid.uuid4()),
             "claim_id": claim_id,
@@ -463,6 +499,9 @@ def insert_evidence(
         _mem_evidence.setdefault(claim_id, []).append(ev)
         logger.info(f"[Database] [Memory] Evidence inserted successfully for claim {claim_id}")
         return ev
+    sb = _get_supabase()
+    if sb is None:
+        raise RuntimeError("Supabase client not available")
     try:
         stance_value = stance
         if stance_value == "supporting":
@@ -477,7 +516,7 @@ def insert_evidence(
             "summary": summary,
             "stance": stance_value
         }
-        response = supabase.table("evidence").insert(data).execute()
+        response = sb.table("evidence").insert(data).execute()
         if not response.data:
             error_msg = "Failed to insert evidence - no data returned"
             logger.error(f"[Database] {error_msg}")
@@ -506,12 +545,15 @@ def get_evidence_by_claim_id(claim_id: str) -> List[Dict]:
     """
     logger.info(f"[Database] Retrieving evidence for claim: {claim_id}")
     
-    if not supabase:
+    if not _get_supabase():
         items = _mem_evidence.get(claim_id, [])
         logger.info(f"[Database] [Memory] Found {len(items)} evidence items for claim {claim_id}")
         return [{**item, "stance": _from_db_stance(item.get("stance"))} for item in items]
+    sb = _get_supabase()
+    if sb is None:
+        raise RuntimeError("Supabase client not available")
     try:
-        response = supabase.table("evidence").select("*").eq("claim_id", claim_id).execute()
+        response = sb.table("evidence").select("*").eq("claim_id", claim_id).execute()
         rows = response.data or []
         logger.info(f"[Database] Found {len(rows)} evidence items for claim {claim_id}")
         return [{**row, "stance": _from_db_stance(row.get("stance"))} for row in rows]

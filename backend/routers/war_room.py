@@ -31,16 +31,16 @@ async def get_war_room_signals(limit: int = 20):
     logger.info(f"[API] GET /war-room/signals (limit={limit})")
 
     try:
-        if db.supabase:
-            response = db.supabase.table("active_signals").select("*").order(
-                "timestamp", desc=True
-            ).limit(limit).execute()
-            signals = response.data if response.data else []
-            logger.info(f"[API] Returning {len(signals)} active signals")
-            return {"signals": signals, "count": len(signals)}
-        else:
+        sb = db.get_supabase_client()
+        if sb is None:
             logger.warning("[API] Supabase not configured, returning empty")
             return {"signals": [], "count": 0}
+        response = sb.table("active_signals").select("*").order(
+            "timestamp", desc=True
+        ).limit(limit).execute()
+        signals = response.data if response.data else []
+        logger.info(f"[API] Returning {len(signals)} active signals")
+        return {"signals": signals, "count": len(signals)}
     except Exception as e:
         logger.error(f"[API] Error fetching signals: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Error fetching signals: {str(e)}")
@@ -52,16 +52,16 @@ async def get_live_feed(limit: int = 10):
     logger.info(f"[API] GET /feed/live (limit={limit})")
 
     try:
-        if db.supabase:
-            response = db.supabase.table("verified_threats").select("*").order(
-                "created_at", desc=True
-            ).limit(limit).execute()
-            threats = response.data if response.data else []
-            logger.info(f"[API] Returning {len(threats)} verified threats")
-            return {"threats": threats, "count": len(threats)}
-        else:
+        sb = db.get_supabase_client()
+        if sb is None:
             logger.warning("[API] Supabase not configured, returning empty")
             return {"threats": [], "count": 0}
+        response = sb.table("verified_threats").select("*").order(
+            "created_at", desc=True
+        ).limit(limit).execute()
+        threats = response.data if response.data else []
+        logger.info(f"[API] Returning {len(threats)} verified threats")
+        return {"threats": threats, "count": len(threats)}
     except Exception as e:
         logger.error(f"[API] Error fetching live feed: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Error fetching live feed: {str(e)}")
@@ -76,11 +76,12 @@ async def deploy_response(request: DeployResponseRequest):
     )
 
     try:
-        if not db.supabase:
+        sb = db.get_supabase_client()
+        if sb is None:
             raise HTTPException(status_code=503, detail="Database not configured")
 
         # First, verify the event exists
-        event_response = db.supabase.table("verified_threats").select("*").eq(
+        event_response = sb.table("verified_threats").select("*").eq(
             "id", request.event_id
         ).execute()
 
@@ -108,12 +109,12 @@ async def deploy_response(request: DeployResponseRequest):
             },
         }
 
-        insert_response = db.supabase.table("deployed_measures").insert(
+        insert_response = sb.table("deployed_measures").insert(
             measure_payload
         ).execute()
 
         # Mark response as deployed in verified_threats
-        db.supabase.table("verified_threats").update(
+        sb.table("verified_threats").update(
             {"response_deployed": True}
         ).eq("id", request.event_id).execute()
 

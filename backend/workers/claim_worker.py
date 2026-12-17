@@ -26,7 +26,6 @@ from backend.db.database import (
 from backend.services.claim_pipeline import verify_claim_grounded
 from backend.services.llm_client import LLMError
 
-settings = get_settings()
 logger = logging.getLogger(__name__)
 
 # Configurable timeout for the agent pipeline (seconds)

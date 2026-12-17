@@ -11,7 +11,6 @@ from fastapi.responses import JSONResponse
 
 from backend.config import get_settings
 
-settings = get_settings()
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["health"])
@@ -32,16 +31,18 @@ async def readyz():
     secrets in the response.
     """
     deps = {
-        "llm": "configured" if settings.has_llm else "missing",
-        "llm_base_url": settings.LLM_BASE_URL if settings.has_llm else None,
-        "supabase": "configured" if settings.has_supabase else "missing",
-        "tavily": "configured" if settings.has_tavily else "missing",
-        "search_provider": settings.effective_search_provider,
-        "apify": "configured" if settings.has_apify else "missing",
-        "admin_api_key": "configured" if settings.has_admin_key else "missing",
+        "llm": "configured" if get_settings().has_llm else "missing",
+        "llm_base_url": get_settings().LLM_BASE_URL if get_settings().has_llm else None,
+        "supabase": "configured" if get_settings().has_supabase else "missing",
+        "tavily": "configured" if get_settings().has_tavily else "missing",
+        "search_provider": get_settings().effective_search_provider,
+        "apify": "configured" if get_settings().has_apify else "missing",
+        "admin_api_key": "configured" if get_settings().has_admin_key else "missing",
+        "twilio": "configured" if get_settings().has_twilio else "missing",
     }
 
     # Core path is healthy if we have LLM or DEMO_MODE
+    settings = get_settings()
     core_ok = settings.has_llm or settings.DEMO_MODE
     status = "ok" if core_ok else "degraded"
     http_status = 200 if core_ok else 503

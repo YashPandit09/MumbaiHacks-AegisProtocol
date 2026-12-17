@@ -9,7 +9,6 @@ from twilio.rest import Client
 
 from backend.config import get_settings
 
-settings = get_settings()
 logger = logging.getLogger(__name__)
 
 def send_security_alert(to_number: str, threat_type: str, content_preview: str, vip_name: str, use_whatsapp: bool = True) -> bool:
@@ -26,9 +25,10 @@ def send_security_alert(to_number: str, threat_type: str, content_preview: str, 
     Returns:
         bool: True if sent successfully, False otherwise
     """
-    account_sid = settings.TWILIO_ACCOUNT_SID
-    auth_token = settings.TWILIO_AUTH_TOKEN
-    from_number = settings.TWILIO_PHONE_NUMBER
+    s = get_settings()
+    account_sid = s.TWILIO_ACCOUNT_SID
+    auth_token = s.TWILIO_AUTH_TOKEN
+    from_number = s.TWILIO_PHONE_NUMBER
     
     if not all([account_sid, auth_token, from_number]):
         logger.warning("Twilio credentials not configured - skipping alert")

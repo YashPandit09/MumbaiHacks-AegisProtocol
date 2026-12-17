@@ -23,7 +23,6 @@ from backend.services.alerts import check_critical_threats
 from backend.services.intelligence import generate_defense_async
 from backend.services.llm_client import LLMError
 
-settings = get_settings()
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["agents"])
@@ -61,6 +60,7 @@ async def trending_scan(request: TrendingScanRequest):
     logger.info(f"[API] POST /trending/scan - asset={request.asset_name}")
 
     # Fail safely if LLM is not configured and we are not in demo mode
+    settings = get_settings()
     if not settings.has_llm and not settings.DEMO_MODE:
         raise HTTPException(
             status_code=503,
@@ -81,6 +81,7 @@ async def trending_scan(request: TrendingScanRequest):
             logger.error(f"[API] Critical threats check failed: {e}")
             alerts = []
         result["alerts"] = alerts
+        settings = get_settings()
         if settings.DEMO_MODE and not settings.has_llm:
             result["demo"] = True
 
@@ -282,6 +283,7 @@ async def personal_watch_scan(request: PersonalScanRequest):
     logger.info(f"[API] POST /personal/scan - VIP: {request.name}")
 
     # Fail safely if LLM is not configured and we are not in demo mode
+    settings = get_settings()
     if not settings.has_llm and not settings.DEMO_MODE:
         raise HTTPException(
             status_code=503,
@@ -304,6 +306,7 @@ async def personal_watch_scan(request: PersonalScanRequest):
             f"[API] Scan complete: {results.get('total_mentions', 0)} mentions, "
             f"{results.get('high_risk_count', 0)} high-risk"
         )
+        settings = get_settings()
         if settings.DEMO_MODE and not settings.has_llm:
             results["demo"] = True
         return results
@@ -321,6 +324,7 @@ async def generate_defense_endpoint(request: DefenseRequest):
     logger.info(f"[API] POST /defense/generate")
 
     # Fail safely if LLM is not configured and we are not in demo mode
+    settings = get_settings()
     if not settings.has_llm and not settings.DEMO_MODE:
         raise HTTPException(
             status_code=503,
@@ -333,6 +337,7 @@ async def generate_defense_endpoint(request: DefenseRequest):
     try:
         statement = await generate_defense_async(request.rumor_text)
         resp = {"defense_statement": statement}
+        settings = get_settings()
         if settings.DEMO_MODE and not settings.has_llm:
             resp["demo"] = True
         return resp

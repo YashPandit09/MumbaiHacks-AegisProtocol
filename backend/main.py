@@ -10,6 +10,7 @@ The root main.py mounts this app at /api, so routes have no /api prefix.
 """
 
 import logging
+from contextlib import asynccontextmanager
 from datetime import datetime
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -20,38 +21,94 @@ from backend.config import get_settings
 from backend.log_redaction import install_redaction
 from backend.services.llm_client import LLMError
 
-settings = get_settings()
-
-# Install secret redaction on all loggers before any app logging occurs
-install_redaction(settings)
-
-# Configure logging
-logging.basicConfig(
-    level=settings.LOG_LEVEL,
-    format='ts=%(asctime)s level=%(levelname)s logger=%(name)s msg="%(message)s"',
-    datefmt='%Y-%m-%d %H:%M:%S',
-    encoding='utf-8',
-)
+# --- App startup config (read lazily via get_settings() in lifespan) ---
 logger = logging.getLogger(__name__)
 
-# Log safe config summary (no secret values)
-logger.info(f"Config: {settings.safe_summary()}")
-
-# Initialize FastAPI app
+# Create app at module level; middleware configured lazily below
 app = FastAPI(
     title="Misinformation Detection API",
     description="API for detecting and fact-checking misinformation claims",
     version="2.0.0",
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=settings.allowed_origins_list,
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-app.add_middleware(GZipMiddleware, minimum_size=500)
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Application lifespan: startup + shutdown.
+
+    Startup:
+      - Logs a safe (secret-free) configuration summary.
+      - Warms the dashboard cache in a background task with a short timeout.
+        Failure here must NOT crash startup.
+    """
+    # --- Startup ---
+    logger.info("=" * 60)
+    logger.info("[Aegis] Application starting")
+
+    # Safe config summary (no secrets) - read settings at call time
+    try:
+        settings = get_settings()
+        install_redaction(settings)
+        logging.basicConfig(
+            level=settings.LOG_LEVEL,
+            format='ts=%(asctime)s level=%(levelname)s logger=%(name)s msg="%(message)s"',
+            datefmt='%Y-%m-%d %H:%M:%S',
+            encoding='utf-8',
+        )
+        logger.info("[Aegis] Config: %s", settings.safe_summary())
+
+        # Configure CORS from settings
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=settings.allowed_origins_list,
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
+        app.add_middleware(GZipMiddleware, minimum_size=500)
+    except Exception as e:
+        logger.warning("[Aegis] Could not load config summary: %s", e)
+        # Fallback middleware
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=["*"],
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
+        app.add_middleware(GZipMiddleware, minimum_size=500)
+
+    # Warm dashboard cache in background (non-blocking, safe to fail)
+    async def _warm_dashboard_cache():
+        try:
+            from backend.services.dashboard_loader import get_dashboard_claims_rotating
+            loop = asyncio.get_event_loop()
+            await asyncio.wait_for(
+                loop.run_in_executor(
+                    None,
+                    lambda: get_dashboard_claims_rotating(
+                        n=15,
+                        ttl_seconds=300,
+                    ),
+                ),
+                timeout=5.0,
+            )
+            logger.info("[Aegis] Dashboard cache warmed")
+        except asyncio.TimeoutError:
+            logger.warning("[Aegis] Dashboard cache warm-up timed out (non-fatal)")
+        except Exception as e:
+            logger.warning("[Aegis] Dashboard cache warm-up failed (non-fatal): %s", e)
+
+    asyncio.create_task(_warm_dashboard_cache())
+
+    logger.info("=" * 60)
+
+    yield
+
+    # --- Shutdown ---
+    logger.info("=" * 60)
+    logger.info("[Aegis] Application shutting down")
+    logger.info("=" * 60)
 
 # ---------------------------------------------------------------------------
 # API Routers (mounted under /api by root main.py; no /api prefix here)

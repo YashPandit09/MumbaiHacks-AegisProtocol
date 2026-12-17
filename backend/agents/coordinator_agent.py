@@ -18,8 +18,6 @@ from backend.agents.trending_agent import TrendingAgent
 from backend.config import get_settings
 from backend.services.llm_client import LLMNotConfigured, generate_json
 
-settings = get_settings()
-
 # Configure logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -53,10 +51,11 @@ class CoordinatorAgent:
         self.trending = TrendingAgent()
 
         # High-reasoning model for crisis response (fast, economical)
-        self._llm_api_key = settings.LLM_API_KEY.get_secret_value() if settings.has_llm else None
+        s = get_settings()
+        self._llm_api_key = s.LLM_API_KEY.get_secret_value() if s.has_llm else None
 
         if self._llm_api_key:
-            logger.info(f"   Response AI: {settings.LLM_MODEL} (configured via {settings.LLM_BASE_URL})")
+            logger.info(f"   Response AI: {s.LLM_MODEL} (configured via {s.LLM_BASE_URL})")
         else:
             logger.warning("   Response AI: LLM_API_KEY not configured — crisis responses will be degraded")
         self.surveillance_active = False
@@ -70,16 +69,17 @@ class CoordinatorAgent:
         logger.info("✅ Strategic Crisis Governor online")
         logger.info(f"   Scout: Ready")
         logger.info(f"   Trending: Ready")
-        logger.info(f"   Response AI: {settings.LLM_MODEL}")
+        logger.info(f"   Response AI: {s.LLM_MODEL}")
 
     def monitor_effectiveness(self):
         logger.info("[Coordinator] Running Impact Analysis...")
         active_battles = []
         try:
             from backend.db import database as db
-            if db.supabase:
+            sb = db.get_supabase_client()
+            if sb is not None:
                 cutoff = datetime.now() - timedelta(hours=2)
-                resp = db.supabase.table('deployed_measures').select('*').gte('deployed_at', cutoff.isoformat()).execute()
+                resp = sb.table('deployed_measures').select('*').gte('deployed_at', cutoff.isoformat()).execute()
                 active_battles = resp.data or []
         except Exception:
             active_battles = []
@@ -237,8 +237,9 @@ class CoordinatorAgent:
         panic_score = threat_data.get('panic_score', 0)
         company_name = ticker.replace('.NS', '').replace('.BO', '').replace('_', ' ')
 
-        if not settings.has_llm:
-            if settings.DEMO_MODE:
+        s = get_settings()
+        if not s.has_llm:
+            if s.DEMO_MODE:
                 return {
                     'status': 'demo',
                     'cease_desist': f"[DEMO] Cease & desist for {company_name} regarding: {headline}",
@@ -300,7 +301,8 @@ class CoordinatorAgent:
         
         try:
             from backend.db import database as db
-            if db.supabase:
+            sb = db.get_supabase_client()
+            if sb is not None:
                 payload = {
                     'event_id': attack_data.get('event_id'),
                     'ticker': attack_data.get('ticker'),
@@ -316,7 +318,7 @@ class CoordinatorAgent:
                     'responses': attack_data.get('responses'),
                     'response_deployed': False
                 }
-                db.supabase.table('verified_threats').insert(payload).execute()
+                sb.table('verified_threats').insert(payload).execute()
         except Exception:
             pass
         

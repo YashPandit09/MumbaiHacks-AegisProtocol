@@ -17,7 +17,6 @@ from backend.config import get_settings
 from backend.services.llm_client import LLMError, LLMNotConfigured, generate_json, generate_text
 from backend.services.search_client import SearchProvider, get_search_provider
 
-settings = get_settings()
 logger = logging.getLogger(__name__)
 
 
@@ -65,8 +64,9 @@ async def analyze_sentiment_async(text_items: List[str]) -> List[Dict[str, Any]]
     if not text_items:
         return []
 
-    if not settings.has_llm:
-        if settings.DEMO_MODE:
+    s = get_settings()
+    if not s.has_llm:
+        if s.DEMO_MODE:
             return _demo_sentiment_items(text_items)
         raise LLMNotConfigured("LLM API is not configured. Set LLM_API_KEY.")
 
@@ -95,8 +95,9 @@ async def analyze_sentiment_async(text_items: List[str]) -> List[Dict[str, Any]]
 
 async def generate_defense_async(rumor_text: str) -> str:
     """Generate a pre-bunking or denial statement using `llm_client.generate_text`."""
-    if not settings.has_llm:
-        if settings.DEMO_MODE:
+    s = get_settings()
+    if not s.has_llm:
+        if s.DEMO_MODE:
             return f"[DEMO] Defense statement for rumor: {rumor_text[:100]}..."
         raise LLMNotConfigured("LLM API is not configured. Set LLM_API_KEY.")
 
@@ -122,8 +123,9 @@ async def analyze_security_risk_async(
     if not mentions:
         return []
 
-    if not settings.has_llm:
-        if settings.DEMO_MODE:
+    s = get_settings()
+    if not s.has_llm:
+        if s.DEMO_MODE:
             return [
                 {
                     **mention,

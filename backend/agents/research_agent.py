@@ -21,7 +21,6 @@ from backend.services.claim_pipeline import (
 from backend.services.llm_client import LLMError, LLMNotConfigured, generate_json
 from backend.services.search_client import SearchResult, SearchUnavailable, get_search_provider
 
-settings = get_settings()
 logger = logging.getLogger(__name__)
 
 
@@ -36,14 +35,15 @@ class ResearchAgent:
     """Agent responsible for grounded claim research and dashboard explanations."""
 
     def __init__(self) -> None:
-        if settings.has_llm:
-            logger.info("[ResearchAgent] Initialized with model=%s", settings.LLM_MODEL)
+        s = get_settings()
+        if s.has_llm:
+            logger.info("[ResearchAgent] Initialized with model=%s", s.LLM_MODEL)
         else:
             logger.info("[ResearchAgent] Initialized without LLM_API_KEY")
 
     def can_process(self) -> bool:
         """Return True if an LLM API key is available for live calls."""
-        return settings.has_llm
+        return get_settings().has_llm
 
     async def verify_claim(self, claim_text: str) -> Dict:
         """Run the full grounded verification pipeline for a claim."""
@@ -58,8 +58,9 @@ class ResearchAgent:
             "grounded": False,
             "sources_count": 0,
         }
+        s = get_settings()
         if not self.can_process():
-            if settings.DEMO_MODE:
+            if s.DEMO_MODE:
                 fallback["demo"] = True
                 fallback["explanation"] = (
                     f"[DEMO] Claim labeled '{label}'. Enable live LLM + search keys for grounded analysis."
@@ -71,11 +72,11 @@ class ResearchAgent:
 
         provider = get_search_provider()
         retrieved: List[SearchResult] = []
-        if provider.name != "none" and not settings.DEMO_MODE:
+        if provider.name != "none" and not s.DEMO_MODE:
             try:
                 retrieved = await provider.search(
                     f"{claim_text[:150]} fact check",
-                    max_results=settings.SEARCH_MAX_RESULTS,
+                    max_results=s.SEARCH_MAX_RESULTS,
                 )
             except SearchUnavailable as exc:
                 logger.warning("[ResearchAgent] Dashboard search unavailable: %s", exc)

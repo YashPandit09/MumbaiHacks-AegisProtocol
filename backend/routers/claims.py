@@ -16,7 +16,6 @@ from backend.agents.claim_ingestion_agent import ClaimIngestionAgent
 from backend.db import database as db
 from backend.workers.claim_worker import process_claim
 
-settings = get_settings()
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["claims"])
@@ -63,6 +62,7 @@ async def submit_claim(request: ClaimSubmitRequest, background_tasks: Background
     logger.info(f"[API] POST /claims/submit - Claim: {request.claim_text[:50]}...")
 
     # Enforce MAX_CLAIM_CHARS -> 422
+    settings = get_settings()
     max_chars = settings.MAX_CLAIM_CHARS
     if len(request.claim_text or "") > max_chars:
         raise HTTPException(
@@ -74,6 +74,7 @@ async def submit_claim(request: ClaimSubmitRequest, background_tasks: Background
         )
 
     # Fail safely if LLM is not configured and we are not in demo mode
+    settings = get_settings()
     if not settings.has_llm and not settings.DEMO_MODE:
         raise HTTPException(
             status_code=503,
@@ -125,7 +126,7 @@ async def submit_claim(request: ClaimSubmitRequest, background_tasks: Background
             claim_id=claim_id,
             status="pending",
             is_new=True,
-            demo=True if (settings.DEMO_MODE and not settings.has_llm) else None,
+            demo=True if (get_settings().DEMO_MODE and not get_settings().has_llm) else None,
         )
 
     except Exception as e:
@@ -184,7 +185,11 @@ async def list_all_claims(limit: int = 50, offset: int = 0):
     logger.info(f"[API] GET /claims - Listing claims (limit={limit}, offset={offset})")
 
     try:
-        response = db.supabase.table("claims").select(
+        sb = db.get_supabase_client()
+        if sb is None:
+            logger.warning("[API] Supabase not configured, returning empty list")
+            return {"total_claims": 0, "limit": limit, "offset": offset, "claims": []}
+        response = sb.table("claims").select(
             "id, claim_text, status, verdict, created_at"
         ).range(offset, offset + limit - 1).execute()
 

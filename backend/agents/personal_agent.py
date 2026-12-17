@@ -13,7 +13,6 @@ from apify_client import ApifyClient
 
 from backend.config import get_settings
 
-settings = get_settings()
 
 logger = logging.getLogger(__name__)
 
@@ -32,7 +31,8 @@ class PersonalWatchAgent:
     def __init__(self):
         """Initialize the Personal Watch Agent."""
         # Apify client for Twitter scraping
-        apify_token = settings.APIFY_TOKEN.get_secret_value() if settings.has_apify else None
+        s = get_settings()
+        apify_token = s.APIFY_TOKEN.get_secret_value() if s.has_apify else None
         if apify_token:
             self.apify_client = ApifyClient(apify_token)
         else:

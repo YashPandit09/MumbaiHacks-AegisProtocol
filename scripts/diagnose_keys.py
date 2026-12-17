@@ -10,22 +10,22 @@ print("\nLLM Settings Presence:")
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from backend.config import get_settings
-settings = get_settings()
-print("  LLM_API_KEY:", "present" if settings.has_llm else "missing")
-print("  LLM_BASE_URL:", settings.LLM_BASE_URL)
-print("  LLM_MODEL:", settings.LLM_MODEL)
+s = get_settings()
+print("  LLM_API_KEY:", "present" if s.has_llm else "missing")
+print("  LLM_BASE_URL:", s.LLM_BASE_URL)
+print("  LLM_MODEL:", s.LLM_MODEL)
 
 print("\nLLM Connectivity:")
-if not settings.has_llm:
+if not s.has_llm:
     print("  LLM_API_KEY: skipped (missing)")
 else:
     try:
         import requests
         r = requests.post(
-            f"{settings.LLM_BASE_URL.rstrip('/')}/chat/completions",
-            headers={"Authorization": f"Bearer {settings.LLM_API_KEY.get_secret_value()}"},
+            f"{s.LLM_BASE_URL.rstrip('/')}/chat/completions",
+            headers={"Authorization": f"Bearer {s.LLM_API_KEY.get_secret_value()}"},
             json={
-                "model": settings.LLM_MODEL,
+                "model": s.LLM_MODEL,
                 "messages": [{"role": "user", "content": "ping"}],
                 "max_tokens": 5,
             },
