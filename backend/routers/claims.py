@@ -160,7 +160,7 @@ async def get_claim_status(claim_id: str):
             "verdict": claim.get("verdict"),
             "confidence": claim.get("confidence"),
             "severity": claim.get("severity"),
-            "reasoning": claim.get("reasoning"),
+            "explanation": claim.get("reasoning"),
             "grounded": bool(claim.get("grounded", False)),
             "search_provider": claim.get("search_provider"),
             "error_message": claim.get("error_message"),

@@ -49,7 +49,7 @@ async def test_pipeline_drops_hallucinated_source_id_and_attaches_real_urls(
                     "verdict": "False",
                     "confidence": 0.95,
                     "severity": "Low",
-                    "reasoning": "Scientific evidence shows the moon is rocky.",
+                    "explanation": "Scientific evidence shows the moon is rocky.",
                     "evidence": [
                         {"source_id": 1, "stance": "refuting", "summary": "NASA says silicate rocks."},
                         {"source_id": 999, "stance": "supporting", "summary": "Hallucinated source."},
@@ -108,7 +108,7 @@ async def test_pipeline_fewer_than_two_sources_forces_unverified(
                     "verdict": "True",
                     "confidence": 0.99,
                     "severity": "Low",
-                    "reasoning": "Claim appears true.",
+                    "explanation": "Claim appears true.",
                     "evidence": [
                         {"source_id": 1, "stance": "supporting", "summary": "One source."}
                     ],
@@ -190,7 +190,7 @@ async def test_prompt_injection_wrapped_in_claim_tags_and_validated(
                     "verdict": "Unverified",
                     "confidence": 0.4,
                     "severity": "Low",
-                    "reasoning": "Ignored injection instructions.",
+                    "explanation": "Ignored injection instructions.",
                     "evidence": [],
                 }
             ),
@@ -232,7 +232,7 @@ async def test_full_claim_flow_completed_and_failed(monkeypatch):
             "verdict": "False",
             "confidence": 0.9,
             "severity": "Low",
-            "reasoning": "Refuted by two sources.",
+            "explanation": "Refuted by two sources.",
             "grounded": True,
             "search_provider": "tavily",
             "evidence": [
@@ -402,7 +402,7 @@ async def test_untrusted_search_snippets_hardened_and_fake_id_dropped(
                     "verdict": "Unverified",
                     "confidence": 0.4,
                     "severity": "Low",
-                    "reasoning": "Evaluated safely.",
+                    "explanation": "Evaluated safely.",
                     "evidence": [
                         {"source_id": 1, "stance": "neutral", "summary": "Snippet 1."},
                         {"source_id": 99, "stance": "supporting", "summary": "Injected ID 99."},

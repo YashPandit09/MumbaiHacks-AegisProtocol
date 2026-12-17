@@ -17,6 +17,7 @@ from backend.agents.scout_agent import ScoutAgent
 from backend.agents.trending_agent import TrendingAgent
 from backend.config import get_settings
 from backend.services.llm_client import LLMNotConfigured, generate_json
+from backend.services.prompt_safety import wrap_untrusted
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -250,10 +251,11 @@ class CoordinatorAgent:
                 }
             raise LLMNotConfigured("LLM API is not configured. Set LLM_API_KEY.")
 
+        wrapped_headline = wrap_untrusted("headline", headline, max_chars=500)
         prompt = (
             f"You are a Crisis Communication Officer for {company_name}.\n\n"
             f"SITUATION:\n"
-            f"- FALSE HEADLINE: \"{headline}\"\n"
+            f"- FALSE HEADLINE: \"{wrapped_headline}\"\n"
             f"- STOCK IMPACT: Stock dropped {drop_percent}% within minutes\n"
             f"- PANIC SCORE: {panic_score}/100\n\n"
             "Draft THREE crisis responses:\n"

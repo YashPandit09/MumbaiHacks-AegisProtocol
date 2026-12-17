@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 
 from backend.config import get_settings
 from backend.services.llm_client import LLMError, generate_json
+from backend.services.prompt_safety import wrap_claim
 
 logger = logging.getLogger(__name__)
 
@@ -56,11 +57,11 @@ class InvestigatorAgent:
         if not self.can_process():
             return fallback_response
 
-        sanitized = (claim_text or "").replace("</claim>", "")
+        wrapped_claim = wrap_claim(claim_text or "")
         prompt = (
             "You are an expert fact-checker. Analyze the claim inside <claim> tags "
             "and the gathered evidence, then provide a verdict.\n\n"
-            f"<claim>\n{sanitized}\n</claim>\n\n"
+            f"{wrapped_claim}\n\n"
             f"Supporting Evidence:\n{json.dumps(evidence_json.get('supporting_evidence', []), indent=2)}\n\n"
             f"Refuting Evidence:\n{json.dumps(evidence_json.get('refuting_evidence', []), indent=2)}\n\n"
             f"Overall Evidence Confidence: {evidence_json.get('overall_evidence_confidence', 0.5)}"

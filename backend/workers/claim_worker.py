@@ -98,7 +98,7 @@ async def _process_claim_pipeline(claim_id: str) -> None:
         verdict=result.get("verdict", "Unverified"),
         confidence=float(result.get("confidence", 0.5)),
         severity=result.get("severity", "Medium"),
-        reasoning=result.get("reasoning", ""),
+        reasoning=result.get("explanation", ""),
         search_provider=result.get("search_provider"),
         grounded=result.get("grounded"),
     )

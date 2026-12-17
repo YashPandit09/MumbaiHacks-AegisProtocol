@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 
 from backend.config import get_settings
 from backend.services.llm_client import LLMError, LLMNotConfigured, generate_json, generate_text
+from backend.services.prompt_safety import wrap_claim, wrap_untrusted
 from backend.services.search_client import SearchProvider, get_search_provider
 
 logger = logging.getLogger(__name__)
@@ -70,6 +71,7 @@ async def analyze_sentiment_async(text_items: List[str]) -> List[Dict[str, Any]]
             return _demo_sentiment_items(text_items)
         raise LLMNotConfigured("LLM API is not configured. Set LLM_API_KEY.")
 
+    wrapped_items = wrap_untrusted("items", json.dumps(text_items), max_chars=4000)
     prompt = (
         "You are a Crisis Manager. Analyze each input post/headline below.\n"
         "For each item, return:\n"
@@ -77,7 +79,7 @@ async def analyze_sentiment_async(text_items: List[str]) -> List[Dict[str, Any]]
         "- is_threat: boolean (true if PR crisis, fake news, boycott call, or reputation damage)\n"
         "- summary: concise 5-word summary\n\n"
         f"Input Items ({len(text_items)} items, preserve exact order):\n"
-        f"{json.dumps(text_items)}"
+        f"{wrapped_items}"
     )
 
     parsed = await generate_json(
@@ -101,12 +103,12 @@ async def generate_defense_async(rumor_text: str) -> str:
             return f"[DEMO] Defense statement for rumor: {rumor_text[:100]}..."
         raise LLMNotConfigured("LLM API is not configured. Set LLM_API_KEY.")
 
-    sanitized = (rumor_text or "").replace("</claim>", "")
+    wrapped_rumor = wrap_claim(rumor_text or "")
     prompt = (
         "You are a PR Crisis Manager. A malicious rumor is spreading inside <claim> tags.\n"
         "Draft a dignified, legal-sounding, firm denial post (max 280 chars). "
         "Do not sound defensive; sound authoritative.\n\n"
-        f"<claim>\n{sanitized}\n</claim>"
+        f"{wrapped_rumor}"
     )
     content = await generate_text(
         prompt,
@@ -142,7 +144,8 @@ async def analyze_security_risk_async(
     for i, mention in enumerate(mentions):
         content = mention.get("content", "") or mention.get("snippet", "") or mention.get("title", "")
         source = mention.get("source", "Unknown")
-        mentions_text.append(f"{i + 1}. [{source}] {content[:200]}")
+        wrapped_content = wrap_untrusted("content", content, max_chars=200)
+        mentions_text.append(f"{i + 1}. [{source}] {wrapped_content}")
 
     prompt = (
         f"You are an Executive Security Analyst protecting {vip_name}.\n"
