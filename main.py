@@ -7,14 +7,88 @@ API routes only (no HTML/static serving).
 
 import asyncio
 import logging
+import os
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from backend.main import app as backend_app
 
 logger = logging.getLogger(__name__)
+
+
+def _get_allowed_origins() -> list[str]:
+    """Read ALLOWED_ORIGINS from env, return parsed list."""
+    raw = os.environ.get("ALLOWED_ORIGINS", "http://localhost:8000")
+    return [o.strip() for o in raw.split(",") if o.strip()]
+
+
+class RestrictiveCORSMiddleware:
+    """ASGI middleware that applies restrictive CORS based on ALLOWED_ORIGINS env var.
+
+    - No wildcard allowed.
+    - Credentials not allowed.
+    - Methods limited to GET, POST, OPTIONS.
+    - Headers limited to Content-Type, Authorization, X-Request-ID.
+    - In production (ENVIRONMENT=production), refuses to start if '*' in origins.
+    """
+
+    def __init__(self, app):
+        self.app = app
+        self.allowed_origins = _get_allowed_origins()
+        self.environment = os.environ.get("ENVIRONMENT", "development")
+        if self.environment == "production" and "*" in self.allowed_origins:
+            raise RuntimeError(
+                "CORS allow_origins contains '*' in production — refuse to start. "
+                "Set ALLOWED_ORIGINS to specific origins."
+            )
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        # Read fresh on each request so tests can change env vars between requests
+        self.allowed_origins = _get_allowed_origins()
+        self.environment = os.environ.get("ENVIRONMENT", "development")
+        if self.environment == "production" and "*" in self.allowed_origins:
+            raise RuntimeError(
+                "CORS allow_origins contains '*' in production — refuse to start. "
+                "Set ALLOWED_ORIGINS to specific origins."
+            )
+
+        request = Request(scope)
+        origin = request.headers.get("origin")
+
+        # Handle OPTIONS preflight
+        if request.method == "OPTIONS":
+            if origin and origin in self.allowed_origins:
+                response = Response(
+                    content="",
+                    status_code=200,
+                    headers={
+                        "access-control-allow-origin": origin,
+                        "access-control-allow-methods": "GET, POST, OPTIONS",
+                        "access-control-allow-headers": "Content-Type, Authorization, X-Request-ID",
+                    },
+                )
+                await response(scope, receive, send)
+                return
+            else:
+                # Still call the app for non-OPTIONS or disallowed origins
+                await self.app(scope, receive, send)
+                return
+
+        # For regular requests, capture response and add ACAO header if origin allowed
+        async def send_wrapper(message):
+            if message["type"] == "http.response.start" and origin and origin in self.allowed_origins:
+                headers = dict(message.get("headers", []))
+                headers[b"access-control-allow-origin"] = origin.encode()
+                message["headers"] = list(headers.items())
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
 
 
 @asynccontextmanager
@@ -23,21 +97,8 @@ async def lifespan(app: FastAPI):
 
     Startup:
       - Logs a safe (secret-free) configuration summary.
-      - Warms the dashboard cache in a background task with a short timeout.
-        Failure here must NOT crash startup.
+      - Warms the dashboard cache in a background task.
     """
-    # --- Startup ---
-    logger.info("=" * 60)
-    logger.info("[Aegis] Application starting")
-
-    # Safe config summary (no secrets)
-    try:
-        from backend.config import get_settings
-        settings = get_settings()
-        logger.info("[Aegis] Config: %s", settings.safe_summary())
-    except Exception as e:
-        logger.warning("[Aegis] Could not load config summary: %s", e)
-
     # Warm dashboard cache in background (non-blocking, safe to fail)
     async def _warm_dashboard_cache():
         try:
@@ -62,10 +123,9 @@ async def lifespan(app: FastAPI):
     asyncio.create_task(_warm_dashboard_cache())
 
     logger.info("=" * 60)
-
+    logger.info("[Aegis] Application starting")
     yield
 
-    # --- Shutdown ---
     logger.info("=" * 60)
     logger.info("[Aegis] Application shutting down")
     logger.info("=" * 60)
@@ -73,13 +133,8 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(lifespan=lifespan)
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# Add restrictive CORS middleware (reads ALLOWED_ORIGINS from env)
+app.add_middleware(RestrictiveCORSMiddleware)
 
 # Mount backend JSON API at /api
 app.mount("/api", backend_app)

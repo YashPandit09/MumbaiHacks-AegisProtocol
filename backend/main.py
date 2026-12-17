@@ -13,7 +13,6 @@ import logging
 from contextlib import asynccontextmanager
 from datetime import datetime
 from fastapi import FastAPI, Request
-from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 
@@ -24,7 +23,7 @@ from backend.services.llm_client import LLMError
 # --- App startup config (read lazily via get_settings() in lifespan) ---
 logger = logging.getLogger(__name__)
 
-# Create app at module level; middleware configured lazily below
+# Create app at module level
 app = FastAPI(
     title="Misinformation Detection API",
     description="API for detecting and fact-checking misinformation claims",
@@ -57,25 +56,9 @@ async def lifespan(app: FastAPI):
         )
         logger.info("[Aegis] Config: %s", settings.safe_summary())
 
-        # Configure CORS from settings
-        app.add_middleware(
-            CORSMiddleware,
-            allow_origins=settings.allowed_origins_list,
-            allow_credentials=True,
-            allow_methods=["*"],
-            allow_headers=["*"],
-        )
         app.add_middleware(GZipMiddleware, minimum_size=500)
     except Exception as e:
         logger.warning("[Aegis] Could not load config summary: %s", e)
-        # Fallback middleware
-        app.add_middleware(
-            CORSMiddleware,
-            allow_origins=["*"],
-            allow_credentials=True,
-            allow_methods=["*"],
-            allow_headers=["*"],
-        )
         app.add_middleware(GZipMiddleware, minimum_size=500)
 
     # Warm dashboard cache in background (non-blocking, safe to fail)
