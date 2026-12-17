@@ -172,15 +172,15 @@
           statusContent.appendChild(errDiv);
         }
 
-        if (data.reasoning) {
+        if (data.explanation) {
           const reasonWrap = document.createElement('div');
           reasonWrap.style.marginTop = '1.5rem';
           const reasonH = document.createElement('h4');
           reasonH.style.marginBottom = '0.5rem';
-          reasonH.textContent = 'Reasoning';
+          reasonH.textContent = 'Explanation';
           const reasonP = document.createElement('p');
           reasonP.style.cssText = 'line-height: 1.7; color: var(--text-secondary);';
-          reasonP.textContent = data.reasoning;
+          reasonP.textContent = data.explanation;
           reasonWrap.appendChild(reasonH);
           reasonWrap.appendChild(reasonP);
           statusContent.appendChild(reasonWrap);
