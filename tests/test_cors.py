@@ -2,9 +2,9 @@
 
 Verifies that:
 - Allowed origins receive the ACAO header
-- Evil origins get no ACAO header
-- Preflight (OPTIONS) works for allowed origins
-- Behavior is consistent for /api routes (mounted) and page routes (root)
+- Evil origins get NO ACAO header
+- Preflight OPTIONS works for the allowed origin
+- Behavior is the same for /api routes (mounted) and page routes (root)
 - Production refuses wildcard ALLOWED_ORIGINS
 """
 
@@ -23,13 +23,16 @@ def _reload_main_with_env(env_dict: dict):
             os.environ.pop(k, None)
         else:
             os.environ[k] = v
-    importlib.reload(root_main)
+    import main as root_main_mod
+
+    importlib.reload(root_main_mod)
     from fastapi.testclient import TestClient
-    return TestClient(root_main.app)
+
+    return TestClient(root_main_mod.app)
 
 
 def test_cors_allowed_origin_gets_header():
-    """Allowed origin (http://localhost:8000) gets ACAO header."""
+    """Allowed origin gets ACAO header."""
     client = _reload_main_with_env({"ALLOWED_ORIGINS": "http://localhost:8000"})
     resp = client.get("/api/healthz", headers={"Origin": "http://localhost:8000"})
     acao = resp.headers.get("access-control-allow-origin")
@@ -37,7 +40,7 @@ def test_cors_allowed_origin_gets_header():
 
 
 def test_cors_evil_origin_no_header():
-    """Evil origin (http://evil.example) gets NO ACAO header."""
+    """Evil origin gets NO ACAO header."""
     client = _reload_main_with_env({"ALLOWED_ORIGINS": "http://localhost:8000"})
     resp = client.get("/api/healthz", headers={"Origin": "http://evil.example"})
     acao = resp.headers.get("access-control-allow-origin")
@@ -57,13 +60,19 @@ def test_cors_preflight_allowed_origin():
     assert resp.status_code in (200, 204), f"Preflight should be 200/204, got {resp.status_code}"
     acao = resp.headers.get("access-control-allow-origin")
     assert acao == "http://localhost:8000", f"Expected ACAO, got {acao}"
+    am = resp.headers.get("access-control-allow-methods", "")
+    assert "POST" in am, f"POST should be allowed, got {am}"
+    assert "GET" in am, f"GET should be allowed, got {am}"
+    assert "OPTIONS" in am, f"OPTIONS should be allowed, got {am}"
 
 
 def test_cors_api_and_page_routes_consistent():
     """CORS behavior is the same for /api routes and page routes."""
     client = _reload_main_with_env({"ALLOWED_ORIGINS": "http://localhost:8000"})
+    # /api route
     api_resp = client.get("/api/healthz", headers={"Origin": "http://localhost:8000"})
     api_acao = api_resp.headers.get("access-control-allow-origin")
+    # Page route
     page_resp = client.get("/", headers={"Origin": "http://localhost:8000"})
     page_acao = page_resp.headers.get("access-control-allow-origin")
     assert api_acao == page_acao == "http://localhost:8000", (
@@ -75,7 +84,7 @@ def test_cors_no_credentials():
     """No Access-Control-Allow-Credentials header."""
     client = _reload_main_with_env({"ALLOWED_ORIGINS": "http://localhost:8000"})
     resp = client.get("/api/healthz", headers={"Origin": "http://localhost:8000"})
-    assert resp.headers.get("access-control-allow-credentials") != "true", (
+    assert resp.headers.get("access-control-allow-credentials") is None, (
         "Credentials should not be allowed"
     )
 
@@ -93,6 +102,7 @@ def test_cors_limited_methods():
     am = resp.headers.get("access-control-allow-methods", "")
     assert "POST" in am, f"POST should be allowed, got {am}"
     assert "GET" in am, f"GET should be allowed, got {am}"
+    assert "OPTIONS" in am, f"OPTIONS should be allowed, got {am}"
 
 
 def test_cors_production_refuses_wildcard():
@@ -105,6 +115,7 @@ def test_cors_production_refuses_wildcard():
     os.environ["ALLOWED_ORIGINS"] = "*"
     try:
         from main import RestrictiveCORSMiddleware
+
         try:
             RestrictiveCORSMiddleware.__init__(RestrictiveCORSMiddleware, None)
             assert False, "Should have raised RuntimeError for wildcard in production"
