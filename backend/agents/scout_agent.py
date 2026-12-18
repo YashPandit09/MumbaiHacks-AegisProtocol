@@ -10,7 +10,7 @@ Market data is sourced from yfinance (free, no API key required).
 import asyncio
 import logging
 import re
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional
 
 import numpy as np
@@ -23,6 +23,7 @@ from backend.config import get_settings
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
+
 # Ticker validation: allow symbols like AAPL, TATAMOTORS.NS, ^GSPC, etc.
 TICKER_RE = re.compile(r"^[A-Z0-9.\-^=]{1,15}$")
 
@@ -30,14 +31,25 @@ TICKER_RE = re.compile(r"^[A-Z0-9.\-^=]{1,15}$")
 _market_cache: Dict[str, tuple] = {}
 CACHE_TTL_SECONDS = 60
 
+# Company name cache: ticker -> (timestamp, company_name); 1 hour TTL
+_company_cache: Dict[str, tuple] = {}
+_COMPANY_CACHE_TTL_SECONDS = 3600
+
 
 class MarketDataUnavailable(Exception):
     """Raised when market data cannot be fetched for a ticker."""
 
 
+class TickerNotFound(Exception):
+    """Raised when a real ticker has no yfinance market data.
+
+    The API router maps this to HTTP 404 {"code": "ticker_not_found"}.
+    """
+
+
 def _validate_ticker(ticker: str) -> None:
     if not TICKER_RE.match(ticker or ""):
-        raise MarketDataUnavailable(f"Invalid ticker symbol: {ticker!r}")
+        raise TickerNotFound(f"Invalid ticker symbol: {ticker!r}")
 
 
 def _get_from_cache(ticker: str) -> Optional[Dict]:
@@ -52,6 +64,46 @@ def _get_from_cache(ticker: str) -> Optional[Dict]:
 
 def _put_in_cache(ticker: str, data: Dict) -> None:
     _market_cache[ticker] = (datetime.now(), data)
+
+
+def _get_company_name_cached(ticker: str) -> Optional[str]:
+    """Resolve the company name for a ticker from yfinance info.
+
+    Results are cached for 1 hour. Falls back to the ticker stem
+    (e.g. ``AAPL`` from ``AAPL``, ``TATAMOTORS`` from ``TATAMOTORS.NS``)
+    when yfinance has no name or the lookup fails. The lookup runs on a
+    thread with a short timeout so it never blocks the event loop.
+    """
+    entry = _company_cache.get(ticker)
+    if entry:
+        ts, name = entry
+        if (datetime.now() - ts).total_seconds() < _COMPANY_CACHE_TTL_SECONDS:
+            return name
+
+    def _lookup() -> str:
+        try:
+            tk = yf.Ticker(ticker)
+            info = tk.info or {}
+            name = info.get("shortName") or info.get("longName") or ""
+            if name:
+                return name
+        except Exception:
+            pass
+        # Fallback to the ticker stem
+        stem = ticker.split(".")[0]
+        return stem
+
+    try:
+        name = asyncio.wait_for(
+            asyncio.to_thread(_lookup), timeout=5.0
+        )
+    except asyncio.TimeoutError:
+        name = ticker.split(".")[0]
+    except Exception:
+        name = ticker.split(".")[0]
+
+    _company_cache[ticker] = (datetime.now(), name)
+    return name
 
 
 def _fetch_stock_data_sync(ticker: str) -> Dict:
@@ -70,11 +122,11 @@ def _fetch_stock_data_sync(ticker: str) -> Dict:
             # Fallback to daily closes
             hist = tk.history(period="5d", interval="1d")
         if hist.empty:
-            raise MarketDataUnavailable(f"No price data for {ticker}")
+            raise TickerNotFound(f"No price data for {ticker}")
 
         closes = [float(p) for p in hist["Close"].dropna().tolist()]
         if len(closes) < 2:
-            raise MarketDataUnavailable(f"Insufficient price points for {ticker}")
+            raise TickerNotFound(f"Insufficient price points for {ticker}")
 
         result = {
             "ticker": ticker,
@@ -84,7 +136,7 @@ def _fetch_stock_data_sync(ticker: str) -> Dict:
         }
         _put_in_cache(ticker, result)
         return result
-    except MarketDataUnavailable:
+    except TickerNotFound:
         raise
     except Exception as exc:
         raise MarketDataUnavailable(f"yfinance fetch failed for {ticker}: {exc}")
@@ -196,6 +248,21 @@ def predict_impact(prices: List[float]) -> Dict:
         }
 
 
+def _synthetic_prices(crash: bool = True) -> List[float]:
+    """Build a deterministic synthetic price series.
+
+    Starts near 100 and gently drifts. When ``crash`` is True the final
+    price plunges below the mean by more than 2 standard deviations so
+    volatility analysis flags a SIGMA_EVENT.
+    """
+    base = [100.0 + i * 0.25 for i in range(20)]  # 100.0 .. 104.75
+    if crash:
+        base.append(90.0)  # sudden crash below the mean
+    else:
+        base.append(105.0)
+    return base
+
+
 class ScoutAgent:
     """
     The Scout Agent monitors stock prices for anomalies and predicts future movements.
@@ -205,6 +272,7 @@ class ScoutAgent:
     - Volatility monitoring with 2-sigma threshold
     - Linear regression-based price prediction
     - Real-time market data integration via yfinance (no API key)
+    - Deterministic synthetic (demo) mode for DEMO.NS or DEMO_MODE=true
     """
 
     def __init__(self):
@@ -216,10 +284,11 @@ class ScoutAgent:
         Main processing method for the Scout Agent.
 
         Orchestrates the entire analysis pipeline:
-        1. Fetch real-time stock data
-        2. Extract closing prices
-        3. Analyze volatility for crash detection
-        4. Predict future price movement
+        1. Resolve the ticker (demo vs real).
+        2. Fetch stock data (real or synthetic).
+        3. Extract closing prices.
+        4. Analyze volatility for crash detection.
+        5. Predict future price movement.
 
         Args:
             task: Task dictionary containing ticker and other parameters
@@ -229,42 +298,52 @@ class ScoutAgent:
         """
         try:
             ticker = task.get("ticker", "TATAMOTORS.NS")
+            settings = get_settings()
+            demo_mode = bool(settings.DEMO_MODE)
+            is_demo_ticker = ticker == "DEMO.NS"
+            use_demo = demo_mode or is_demo_ticker
+
             logger.info(f"🔍 Processing Scout task for ticker: {ticker}")
 
-            # DEMO MODE: Return mock crash for DEMO.NS ticker
-            if ticker == "DEMO.NS":
-                logger.critical("🎬 DEMO MODE: Simulating Sigma Event for demonstration")
+            if use_demo:
+                # Deterministic synthetic demo payload
+                prices = _synthetic_prices(crash=True)
+                volatility = analyze_volatility(prices)
+                prediction = predict_impact(prices)
+                current_price = prices[-1]
                 return {
-                    "ticker": "DEMO.NS",
-                    "current_price": 1250.00,
-                    "timestamp": datetime.now().isoformat(),
+                    "ticker": ticker,
+                    "current_price": round(current_price, 2),
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
                     "stats": {
-                        "z_score": -2.8,
-                        "volatility_status": "SIGMA_EVENT",
-                        "mean": 1300.00,
-                        "std_dev": 17.86,
+                        "z_score": volatility.get("z_score", 0.0),
+                        "volatility_status": volatility.get(
+                            "volatility_status", "SIGMA_EVENT"
+                        ),
+                        "mean": volatility.get("mean", 0.0),
+                        "std_dev": volatility.get("std_dev", 0.0),
                     },
                     "prediction": {
-                        "projected_price_1hr": 1200.00,
-                        "projected_loss": -4.0,
-                        "trend": "DOWNWARD",
+                        "projected_price_1hr": prediction.get(
+                            "projected_price_1hr", 0.0
+                        ),
+                        "projected_loss": prediction.get("projected_loss", 0.0),
+                        "trend": prediction.get("trend", "DOWNWARD"),
                     },
                     "status": "completed",
-                    "data_points_analyzed": 100,
-                    "demo_mode": True,
+                    "data_points_analyzed": len(prices),
+                    "demo": True,
+                    "source": "synthetic",
+                    "market_data_available": False,
                 }
 
-            # Step 1: Fetch stock data
+            # Step 1: Fetch stock data (real)
             stock_data = await fetch_stock_data(ticker)
 
             # Step 2: Extract prices
             prices = extract_prices(stock_data)
             if not prices:
-                return {
-                    "ticker": ticker,
-                    "status": "failed",
-                    "error": "Failed to extract price data",
-                }
+                raise TickerNotFound(f"No price data for {ticker}")
 
             # Step 3: Analyze volatility
             volatility_analysis = analyze_volatility(prices)
@@ -277,7 +356,7 @@ class ScoutAgent:
             result = {
                 "ticker": ticker,
                 "current_price": current_price,
-                "timestamp": datetime.now().isoformat(),
+                "timestamp": datetime.now(timezone.utc).isoformat(),
                 "stats": {
                     "z_score": volatility_analysis.get("z_score", 0.0),
                     "volatility_status": volatility_analysis.get(
@@ -287,12 +366,17 @@ class ScoutAgent:
                     "std_dev": volatility_analysis.get("std_dev", 0.0),
                 },
                 "prediction": {
-                    "projected_price_1hr": prediction.get("projected_price_1hr", 0.0),
+                    "projected_price_1hr": prediction.get(
+                        "projected_price_1hr", 0.0
+                    ),
                     "projected_loss": prediction.get("projected_loss", 0.0),
                     "trend": prediction.get("trend", "UNKNOWN"),
                 },
                 "status": "completed",
                 "data_points_analyzed": len(prices),
+                "demo": False,
+                "source": "yfinance",
+                "market_data_available": True,
             }
 
             if volatility_analysis.get("volatility_status") == "SIGMA_EVENT":
@@ -306,30 +390,45 @@ class ScoutAgent:
 
             return result
 
+        except TickerNotFound as e:
+            logger.error(f"Ticker not found for {task.get('ticker', 'UNKNOWN')}: {e}")
+            raise
         except MarketDataUnavailable as e:
-            logger.error(f"Market data unavailable for {ticker}: {e}")
-            return {
-                "ticker": task.get("ticker", "UNKNOWN"),
-                "status": "failed",
-                "error": str(e),
-                "error_code": "market_data_unavailable",
-            }
+            logger.error(f"Market data unavailable for {task.get('ticker', 'UNKNOWN')}: {e}")
+            raise
         except Exception as e:
             logger.error(f"Error processing Scout task: {str(e)}")
-            return {
-                "ticker": task.get("ticker", "UNKNOWN"),
-                "status": "failed",
-                "error": str(e),
-            }
+            raise MarketDataUnavailable(f"Scout processing failed for {task.get('ticker', 'UNKNOWN')}: {e}")
 
     async def check_stock_impact(self, ticker: str) -> Dict:
         """Check if a stock is crashing (drop >= 2% or Z-score <= -2)."""
+        settings = get_settings()
+        demo_mode = bool(settings.DEMO_MODE)
+        is_demo_ticker = ticker == "DEMO.NS"
+        if demo_mode or is_demo_ticker:
+            prices = _synthetic_prices(crash=True)
+            vol = analyze_volatility(prices)
+            z = float(vol.get("z_score", 0.0))
+            last = float(prices[-1])
+            first = float(prices[0])
+            drop_percent = ((last - first) / first) * 100.0
+            is_crashing = (drop_percent <= -2.0) or (z <= -2.0)
+            return {
+                "ticker": ticker,
+                "current_price": round(last, 2),
+                "drop_percent": round(drop_percent, 2),
+                "z_score": round(z, 2),
+                "is_crashing": bool(is_crashing),
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "demo": True,
+                "source": "synthetic",
+                "market_data_available": False,
+            }
         try:
             stock_data = await fetch_stock_data(ticker)
             prices = extract_prices(stock_data)
             if not prices or len(prices) < 2:
                 return {}
-
             first = float(prices[0])
             last = float(prices[-1])
             if first == 0:
@@ -344,8 +443,13 @@ class ScoutAgent:
                 "drop_percent": round(drop_percent, 2),
                 "z_score": round(z, 2),
                 "is_crashing": bool(is_crashing),
-                "timestamp": datetime.now().isoformat(),
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "demo": False,
+                "source": "yfinance",
+                "market_data_available": True,
             }
+        except TickerNotFound:
+            return {}
         except MarketDataUnavailable:
             return {}
         except Exception as e:
@@ -369,6 +473,20 @@ def process_scout_task(task: Dict) -> Dict:
     """
     try:
         return asyncio.run(scout_agent.process_task(task))
+    except TickerNotFound as e:
+        return {
+            "ticker": task.get("ticker", "UNKNOWN"),
+            "status": "failed",
+            "error": str(e),
+            "error_code": "ticker_not_found",
+        }
+    except MarketDataUnavailable as e:
+        return {
+            "ticker": task.get("ticker", "UNKNOWN"),
+            "status": "failed",
+            "error": str(e),
+            "error_code": "market_data_unavailable",
+        }
     except Exception as e:
         return {
             "ticker": task.get("ticker", "UNKNOWN"),

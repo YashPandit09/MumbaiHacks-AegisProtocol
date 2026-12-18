@@ -16,7 +16,11 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from backend.config import get_settings
-from backend.agents.scout_agent import ScoutAgent, MarketDataUnavailable
+from backend.agents.scout_agent import (
+    ScoutAgent,
+    MarketDataUnavailable,
+    TickerNotFound,
+)
 from backend.agents.trending_agent import TrendingAgent
 from backend.agents.personal_agent import process_personal_watch_async
 from backend.services.alerts import check_critical_threats
@@ -178,48 +182,19 @@ async def analyze_stock_live(request: ScoutAnalyzeRequest):
         scout = ScoutAgent()
         trending = TrendingAgent()
 
-        # Get stock data (async, with timeout)
+        # Get stock data via process_task (raises TickerNotFound /
+        # MarketDataUnavailable which we map to HTTP errors below).
         logger.info(f"Fetching stock data for {request.ticker}")
-        stock_data = await scout.check_stock_impact(request.ticker)
+        stock_data = await scout.process_task(
+            {"ticker": request.ticker}
+        )
 
-        if not stock_data:
-            logger.warning(f"No stock data returned for {request.ticker}")
-            stock_data = {
-                "ticker": request.ticker,
-                "current_price": 0,
-                "drop_percent": 0,
-                "z_score": 0,
-                "is_crashing": False,
-                "error": "Market closed or invalid ticker",
-            }
-
-        if not stock_data.get("current_price"):
-            try:
-                us_ticker = "AAPL"
-                us_stock = await scout.check_stock_impact(us_ticker)
-                if us_stock and us_stock.get("current_price"):
-                    stock_data = {
-                        "ticker": request.ticker,
-                        "current_price": us_stock.get("current_price"),
-                        "drop_percent": us_stock.get("drop_percent", 0),
-                        "z_score": us_stock.get("z_score", 0),
-                        "is_crashing": us_stock.get("is_crashing", False),
-                        "fallback_ticker": us_ticker,
-                    }
-            except Exception:
-                pass
-
-        # Get company name from ticker
-        if ".NS" in request.ticker:
-            company_name = request.ticker.replace(".NS", "")
-        elif ".BO" in request.ticker:
-            company_name = request.ticker.replace(".BO", "")
-        else:
-            company_name = request.ticker
-
+        # Get company name from yfinance (stem fallback), used for news query
+        company_name = scout_agent._get_company_name_cached(request.ticker)
         logger.info(f"[DEBUG] Ticker: {request.ticker} -> Company: {company_name}")
 
-        # Fetch news - use scan mode for general news (tolerate missing LLM key on Scout)
+        # Fetch news - use scan mode for general news (tolerate missing LLM key
+        # on Scout). Never fabricate market data from news.
         logger.info(f"Fetching general news for {company_name}")
         try:
             company_news_result = await trending.scan_async(company_name, {})
@@ -262,8 +237,17 @@ async def analyze_stock_live(request: ScoutAnalyzeRequest):
         logger.info(f"[API] Scout analysis complete for {request.ticker}")
         return result
 
+    except TickerNotFound as e:
+        logger.warning(f"[API] Ticker not found: {request.ticker} — {e}")
+        raise HTTPException(
+            status_code=404,
+            detail={
+                "error": f"Ticker not found: {request.ticker}",
+                "code": "ticker_not_found",
+            },
+        )
     except MarketDataUnavailable as e:
-        logger.error(f"[API] Market data unavailable: {e}")
+        logger.error(f"[API] Market data unavailable: {request.ticker} — {e}")
         raise HTTPException(
             status_code=503,
             detail={
@@ -272,6 +256,8 @@ async def analyze_stock_live(request: ScoutAnalyzeRequest):
                 "message": str(e),
             },
         )
+    except LLMError:
+        raise
     except Exception as e:
         logger.error(f"[API] Error in scout analysis: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Analysis failed: {str(e)}")
