@@ -180,6 +180,58 @@ async def test_invalid_json_twice_raises_response_error_and_502_in_router(
 
 
 @pytest.mark.asyncio
+async def test_llm_schema_rejected_maps_to_502_in_router(monkeypatch):
+    """0C.5: LLMSchemaRejected escaping retry logic maps to HTTP 502
+    with code llm_response_error (internal signal, never a client 400)."""
+    from main import app
+    from backend.routers import agents as agents_router
+    from backend.config import get_settings
+
+    monkeypatch.setattr(
+        agents_router,
+        "get_settings",
+        lambda: Settings(LLM_API_KEY="gsk_testkey1234567890"),
+    )
+    get_settings.cache_clear()
+
+    async def raise_schema_rejected(_):
+        raise llm_client.LLMSchemaRejected("json_schema not supported")
+
+    monkeypatch.setattr(agents_router, "generate_defense_async", raise_schema_rejected)
+    client = TestClient(app)
+    resp = client.post("/api/defense/generate", json={"rumor_text": "test"})
+    assert resp.status_code == 502
+    assert resp.json()["detail"]["code"] == "llm_response_error"
+
+
+@pytest.mark.asyncio
+async def test_llm_validation_failed_maps_to_502_in_router(monkeypatch):
+    """0C.5: LLMValidationFailed escaping retry logic maps to HTTP 502
+    with code llm_response_error (internal signal, never a client 400)."""
+    from main import app
+    from backend.routers import agents as agents_router
+    from backend.config import get_settings
+
+    monkeypatch.setattr(
+        agents_router,
+        "get_settings",
+        lambda: Settings(LLM_API_KEY="gsk_testkey1234567890"),
+    )
+    get_settings.cache_clear()
+
+    async def raise_validation_failed(_):
+        raise llm_client.LLMValidationFailed("json_validate_failed")
+
+    monkeypatch.setattr(
+        agents_router, "generate_defense_async", raise_validation_failed
+    )
+    client = TestClient(app)
+    resp = client.post("/api/defense/generate", json={"rumor_text": "test"})
+    assert resp.status_code == 502
+    assert resp.json()["detail"]["code"] == "llm_response_error"
+
+
+@pytest.mark.asyncio
 async def test_json_schema_rejected_downgrades_to_json_object(monkeypatch, fake_llm_factory):
     """When provider rejects json_schema, automatically downgrade to json_object."""
     monkeypatch.setattr(

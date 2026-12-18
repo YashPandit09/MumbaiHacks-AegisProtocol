@@ -109,20 +109,22 @@ class LLMSchemaRejected(LLMError):
     """Raised when provider rejects json_schema response_format (400).
     
     The caller should downgrade to json_object and cache that decision.
+    If it escapes retry logic, it maps to HTTP 502 (internal signal).
     """
 
-    status_code = 400
-    error_code = "llm_schema_rejected"
+    status_code = 502
+    error_code = "llm_response_error"
 
 
 class LLMValidationFailed(LLMError):
     """Raised when generation fails schema validation (e.g. json_validate_failed).
     
     The caller should attempt ONE repair retry on the same model, then fallback.
+    If it escapes retry logic, it maps to HTTP 502 (internal signal).
     """
 
-    status_code = 400
-    error_code = "llm_validation_failed"
+    status_code = 502
+    error_code = "llm_response_error"
 
 
 # ---------------------------------------------------------------------------
