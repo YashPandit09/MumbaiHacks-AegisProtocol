@@ -63,24 +63,19 @@ Since market is closed, use **Force Crash Test Mode**:
    Remove-Item "FORCE_CRASH_TEST"
    ```
 
-### Fix 3: Add TAVILY_API_KEY (Optional)
+### Fix 3: Scout uses yfinance (no API key needed)
 
-If you want to test Scout with real search data:
+Scout uses **yfinance** (Yahoo Finance free tier), which requires **no API key**.
+There is no `YF_API_KEY` or `TAVILY_API_KEY` for Scout — remove any such variable
+from `.env` if present.
 
-1. **Get API Key:**
-   - Go to https://app.tavily.com/
-   - Sign up for free tier
-   - Get your API key
-
-2. **Add to .env:**
-   ```env
-   TAVILY_API_KEY=your_tavily_api_key_here
-   ```
-
-3. **Test during market hours (9:15 AM - 3:30 PM IST):**
+1. **Test Scout during market hours (9:15 AM - 3:30 PM IST):**
    ```bash
    python verify_agents.py
    ```
+
+2. **Outside market hours**, Scout returns degraded results (yfinance cannot fetch
+   live prices when the market is closed). This is expected behavior, not a bug.
 
 ---
 

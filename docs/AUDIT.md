@@ -10,7 +10,7 @@
 ## 1. Secrets
 
 ### Search performed
-- Working tree grep for `AIza`, `eyJ`, `supabase.co`, `api_key`, `SERVICE_ROLE`, `GEMINI_API_KEY`, `TAVILY_API_KEY`, `APIFY_TOKEN`, `TWILIO` across `*.py,*.md,*.txt,*.json,*.html,*.js,*.env`.
+- Working tree grep for `AIza`, `eyJ`, `supabase.co`, `api_key`, `SERVICE_ROLE`, `GEMINI_API_KEY`, `YF_API_KEY`, `APIFY_TOKEN`, `TWILIO` across `*.py,*.md,*.txt,*.json,*.html,*.js,*.env`.
 - `git log -p -S "AIza"` across all history — **no hits**.
 - `git log -p -S "SERVICE_ROLE"` — one hit in commit `097c402` (`ENV_SETUP.md`), but it is placeholder documentation (`YOUR_SERVICE_ROLE_KEY`), **not a real secret**.
 
@@ -32,7 +32,7 @@ The app was started with `GEMINI_API_KEY`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROL
 
 Startup log highlights:
 ```
-WARNING:backend.agents.scout_agent:No API key required for yfinance (free tier)
+WARNING:backend.agents.scout_agent:YF_API_KEY not found in environment variables
 WARNING:backend.agents.trending_agent:APIFY_TOKEN missing - paparazzi fetches will be skipped.
 WARNING:backend.db.database:[Database] Supabase credentials not found in environment variables
 WARNING:backend.db.database:[Database] Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY
@@ -72,7 +72,7 @@ The root `main.py` mounts `backend.main.app` at `/api`. Routes registered **with
 | GET | `/war-room/signals` | `/api/war-room/signals` | ✅ (code path) | returns empty without Supabase |
 | GET | `/feed/live` | `/api/feed/live` | ✅ (code path) | returns empty without Supabase |
 | POST | `/deploy-response` | `/api/deploy-response` | ✅ (code path) | 503 without Supabase |
-| POST | `/scout/analyze` | `/api/scout/analyze` | ✅ (code path) | degraded without yfinance access |
+| POST | `/scout/analyze` | `/api/scout/analyze` | ✅ (code path) | degraded without YF_API_KEY |
 | GET | `/dashboard/debug` | `/api/dashboard/debug` | ✅ (code path) | |
 | POST | `/explain-claim` | `/api/explain-claim` | ✅ (code path) | needs Gemini key |
 | GET | `/api/dashboard/claims` | `/api/api/dashboard/claims` | ❌ 404 | **double-prefixed (bug 3a)** |
