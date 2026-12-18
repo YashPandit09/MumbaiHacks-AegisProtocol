@@ -686,6 +686,28 @@ async def test_judge_prompt_with_malicious_sources(
     assert "&lt;claim&gt;" in query_prompt or "&lt;/claim&gt;" in query_prompt
 
 
+def test_judge_prompt_has_no_leaked_fewshot_claims():
+    """0C.3: The judge prompt templates must not contain the leaked few-shot
+    claims that mirror the live check (RBI / Reserve Bank / basis point /
+    bleach / Earth orbits). The 50bp scenario stays only in the hermetic
+    golden test with a fake judge."""
+    import backend.services.claim_pipeline as cp
+
+    forbidden = ["RBI", "Reserve Bank", "basis point", "bleach", "Earth orbits"]
+    dates = {"utc": "2026-01-01", "ist": "2026-01-01"}
+    haystack = (
+        cp.JUDGE_SYSTEM_PROMPT
+        + "\n"
+        + cp._build_query_prompt("", dates)
+        + "\n"
+        + cp._build_judge_prompt("", "", dates)
+    )
+    for term in forbidden:
+        assert term not in haystack, (
+            f"Prompt template contains leaked term {term!r}: {haystack[:200]!r}"
+        )
+
+
 @pytest.mark.asyncio
 async def test_explain_claim_prompt_with_malicious_claim(
     monkeypatch, fake_llm_factory, fake_search_factory
