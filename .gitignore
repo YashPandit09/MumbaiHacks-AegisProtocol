@@ -26,8 +26,12 @@ wheels/
 # Virtual environments
 venv/
 .venv/
+.venv-verify/
 ENV/
 env/
+
+# Verification artifacts
+docs/VERIFICATION_REPORT.md
 
 # IDE
 .vscode/
