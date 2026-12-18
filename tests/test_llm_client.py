@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import time
 from types import SimpleNamespace
 
 import httpx
@@ -288,3 +290,332 @@ async def test_401_403_raises_llm_auth_error_logs_operator_and_503_in_router(
     http_resp = client.post("/api/defense/generate", json={"rumor_text": "test"})
     assert http_resp.status_code == 503
     assert http_resp.json()["detail"]["code"] == "llm_auth_failed"
+
+
+# ---------------------------------------------------------------------------
+# B5: LLM client robustness tests (concurrency, cooldown, downgrade cache,
+# validation failure, unrelated 400)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_b5_concurrency_respects_semaphore(monkeypatch, fake_llm_factory):
+    """B5: Concurrent calls never exceed LLM_MAX_CONCURRENCY (default 2)."""
+    max_concurrent = 0
+    current_concurrent = 0
+    sleeps: list[float] = []
+
+    async def fake_sleep(delay: float):
+        sleeps.append(delay)
+
+    monkeypatch.setattr(llm_client.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(
+        llm_client,
+        "get_settings",
+        lambda: Settings(
+            LLM_API_KEY="gsk_testkey1234567890",
+            LLM_MAX_CONCURRENCY=2,
+            LLM_MAX_RETRIES=0,
+        ),
+    )
+    # Reset the shared semaphore so it picks up the new setting
+    llm_client._semaphore = None
+
+    # Slow fake: each call holds the semaphore briefly
+    async def slow_create(**kwargs):
+        nonlocal max_concurrent, current_concurrent
+        current_concurrent += 1
+        max_concurrent = max(max_concurrent, current_concurrent)
+        await asyncio.sleep(0.05)
+        current_concurrent -= 1
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(
+                content=json.dumps({"verdict": "True", "score": 0.9})
+            ))],
+            usage=None,
+        )
+
+    fake = fake_llm_factory([])
+    fake.chat.completions.create = slow_create
+
+    # Launch 5 concurrent calls
+    results = await asyncio.gather(*[
+        llm_client.generate_json("check", SampleOut, client=fake)
+        for _ in range(5)
+    ])
+    assert max_concurrent <= 2, f"Concurrency exceeded semaphore: max={max_concurrent}"
+    assert all(r.verdict == "True" for r in results)
+
+
+@pytest.mark.asyncio
+async def test_b5_429_sets_cooldown_concurrent_call_waits(
+    monkeypatch, fake_llm_factory
+):
+    """B5: A 429 sets shared cooldown; a concurrent call waits instead of stampeding."""
+    cooldown_set = []
+    sleeps: list[float] = []
+
+    async def fake_sleep(delay: float):
+        sleeps.append(delay)
+
+    monkeypatch.setattr(llm_client.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(
+        llm_client,
+        "get_settings",
+        lambda: Settings(
+            LLM_API_KEY="gsk_testkey1234567890",
+            LLM_MODEL="openai/gpt-oss-120b",
+            LLM_FALLBACK_MODEL="openai/gpt-oss-120b",
+            LLM_MAX_RETRIES=0,
+            LLM_MAX_WAIT_SECONDS=30,
+        ),
+    )
+    llm_client._semaphore = None
+    llm_client._cooldown_until = 0.0  # reset shared cooldown
+
+    call_times: list[float] = []
+    call_count = 0
+
+    async def create_with_429(**kwargs):
+        nonlocal call_count
+        call_count += 1
+        call_times.append(time.monotonic())
+        if call_count == 1:
+            # First call: 429 with Retry-After
+            req = httpx.Request("POST", "https://api.groq.com/v1/chat/completions")
+            resp = httpx.Response(429, headers={"retry-after": "2.0"}, request=req)
+            raise RateLimitError("rate limited", response=resp, body=None)
+        # Second call: success
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(
+                content=json.dumps({"verdict": "True", "score": 0.9})
+            ))],
+            usage=None,
+        )
+
+    fake = fake_llm_factory([])
+    fake.chat.completions.create = create_with_429
+
+    # Call 1 gets 429, sets cooldown
+    with pytest.raises(llm_client.LLMRateLimited):
+        await llm_client.generate_json("check", SampleOut, client=fake)
+
+    assert llm_client._cooldown_until > 0, "Cooldown should be set after 429"
+
+    # Call 2 should wait for cooldown before attempting
+    start = time.monotonic()
+    try:
+        await llm_client.generate_json("check", SampleOut, client=fake)
+    except llm_client.LLMRateLimited:
+        pass  # may still fail if cooldown not enough
+    elapsed = time.monotonic() - start
+    # The second call should have waited for cooldown (at least some sleep)
+    assert any(s >= 1.0 for s in sleeps), f"Expected a cooldown sleep >=1s, got {sleeps}"
+
+
+@pytest.mark.asyncio
+async def test_b5_exceeding_max_wait_raises_429_with_retry_after(
+    monkeypatch, fake_llm_factory
+):
+    """B5: Exceeding LLM_MAX_WAIT_SECONDS raises LLMRateLimited with Retry-After."""
+    sleeps: list[float] = []
+
+    async def fake_sleep(delay: float):
+        sleeps.append(delay)
+
+    monkeypatch.setattr(llm_client.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(
+        llm_client,
+        "get_settings",
+        lambda: Settings(
+            LLM_API_KEY="gsk_testkey1234567890",
+            LLM_MAX_RETRIES=2,
+            LLM_MAX_WAIT_SECONDS=0.1,  # very small max wait
+        ),
+    )
+    llm_client._semaphore = None
+
+    req = httpx.Request("POST", "https://api.groq.com/v1/chat/completions")
+    resp = httpx.Response(429, headers={"retry-after": "30.0"}, request=req)
+    rate_limit_error = RateLimitError("rate limited", response=resp, body=None)
+
+    fake = fake_llm_factory([rate_limit_error, rate_limit_error, rate_limit_error])
+
+    with pytest.raises(llm_client.LLMRateLimited) as exc_info:
+        await llm_client.generate_json("check", SampleOut, client=fake)
+    assert exc_info.value.retry_after == 30.0
+
+
+@pytest.mark.asyncio
+async def test_b5_downgrade_cached_one_400_across_3_calls(
+    monkeypatch, fake_llm_factory
+):
+    """B5: Schema downgrade is cached per (model, schema_name); exactly one 400
+    across 3 calls with the same model+schema."""
+    monkeypatch.setattr(
+        llm_client,
+        "get_settings",
+        lambda: Settings(
+            LLM_API_KEY="gsk_testkey1234567890",
+            LLM_JSON_MODE="json_schema",
+            LLM_MAX_RETRIES=0,
+        ),
+    )
+    llm_client._semaphore = None
+    llm_client._downgrade_cache.clear()  # reset cache
+
+    schema_error_count = 0
+
+    async def count_schema_errors(**kwargs):
+        nonlocal schema_error_count
+        rf = kwargs.get("response_format", {})
+        if rf.get("type") == "json_schema":
+            schema_error_count += 1
+            req = httpx.Request("POST", "https://api.groq.com/v1/chat/completions")
+            resp = httpx.Response(
+                400,
+                request=req,
+                headers={"content-type": "application/json"},
+            )
+            raise BadRequestError(
+                "json_schema not supported",
+                response=resp,
+                body=b'{"error":"json_schema not supported"}',
+            )
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(
+                content=json.dumps({"verdict": "True", "score": 0.9})
+            ))],
+            usage=None,
+        )
+
+    fake = fake_llm_factory([])
+    fake.chat.completions.create = count_schema_errors
+
+    # 3 calls with same model + schema -> only 1 should get json_schema (and 400)
+    for _ in range(3):
+        await llm_client.generate_json("check", SampleOut, client=fake)
+
+    assert schema_error_count == 1, f"Expected exactly 1 schema 400, got {schema_error_count}"
+
+
+@pytest.mark.asyncio
+async def test_b5_json_validate_failed_repair_on_same_model_then_fallback(
+    monkeypatch, fake_llm_factory
+):
+    """B5: json_validate_failed -> ONE repair retry on same model, then fallback."""
+    async def no_sleep(_):
+        return None
+
+    monkeypatch.setattr(llm_client.asyncio, "sleep", no_sleep)
+    monkeypatch.setattr(
+        llm_client,
+        "get_settings",
+        lambda: Settings(
+            LLM_API_KEY="gsk_testkey1234567890",
+            LLM_MODEL="openai/gpt-oss-120b",
+            LLM_FALLBACK_MODEL="openai/gpt-oss-20b",
+            LLM_MAX_RETRIES=0,
+        ),
+    )
+    llm_client._semaphore = None
+
+    call_models: list[str] = []
+
+    async def track_models(**kwargs):
+        call_models.append(kwargs.get("model", "unknown"))
+        # First two calls: validation failed (400 with json_validate_failed)
+        if len(call_models) <= 2:
+            req = httpx.Request("POST", "https://api.groq.com/v1/chat/completions")
+            resp = httpx.Response(
+                400,
+                request=req,
+                headers={"content-type": "application/json"},
+            )
+            raise BadRequestError(
+                "json_validate_failed: failed_generation",
+                response=resp,
+                body=b'{"error":"json_validate_failed","failed_generation":"..."}',
+            )
+        # Third call: success
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(
+                content=json.dumps({"verdict": "False", "score": 0.5})
+            ))],
+            usage=None,
+        )
+
+    fake = fake_llm_factory([])
+    fake.chat.completions.create = track_models
+
+    res = await llm_client.generate_json("check", SampleOut, client=fake)
+    assert res.verdict == "False"
+    # Primary model (2 validation failures) + fallback model (1 success)
+    assert call_models == [
+        "openai/gpt-oss-120b",
+        "openai/gpt-oss-120b",
+        "openai/gpt-oss-20b",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_b5_unrelated_400_no_fallback(monkeypatch, fake_llm_factory):
+    """B5: Unrelated 400 (not schema rejection, not validation failure) ->
+    typed LLMResponseError, no fallback."""
+    monkeypatch.setattr(
+        llm_client,
+        "get_settings",
+        lambda: Settings(
+            LLM_API_KEY="gsk_testkey1234567890",
+            LLM_MODEL="openai/gpt-oss-120b",
+            LLM_FALLBACK_MODEL="openai/gpt-oss-20b",
+            LLM_MAX_RETRIES=0,
+        ),
+    )
+    llm_client._semaphore = None
+
+    call_models: list[str] = []
+
+    async def track_models(**kwargs):
+        call_models.append(kwargs.get("model", "unknown"))
+        req = httpx.Request("POST", "https://api.groq.com/v1/chat/completions")
+        resp = httpx.Response(
+            400,
+            request=req,
+            headers={"content-type": "application/json"},
+        )
+        raise BadRequestError(
+            "some other bad request",
+            response=resp,
+            body=b'{"error":"some other bad request"}',
+        )
+
+    fake = fake_llm_factory([])
+    fake.chat.completions.create = track_models
+
+    with pytest.raises(llm_client.LLMResponseError):
+        await llm_client.generate_json("check", SampleOut, client=fake)
+    # No fallback - only primary model called
+    assert call_models == ["openai/gpt-oss-120b"]
+
+
+@pytest.mark.asyncio
+async def test_b5_to_strict_json_schema_on_verdict_model(monkeypatch):
+    """B3: to_strict_json_schema produces provider-compatible schema for Verdict."""
+    from backend.services.claim_pipeline import JudgeVerdictSchema
+
+    strict = llm_client.to_strict_json_schema(JudgeVerdictSchema)
+    # to_strict_json_schema returns the raw schema dict (no json_schema wrapper)
+    assert strict.get("additionalProperties") is False
+    required = set(strict.get("required", []))
+    assert "verdict" in required
+    assert "confidence" in required
+    assert "explanation" in required
+    # No unsupported keywords
+    schema_str = json.dumps(strict)
+    assert "minimum" not in schema_str
+    assert "maximum" not in schema_str
+    assert "pattern" not in schema_str
+    # Literal enum preserved
+    verdict_prop = strict["properties"]["verdict"]
+    assert "enum" in verdict_prop or verdict_prop.get("type") == "string"
+

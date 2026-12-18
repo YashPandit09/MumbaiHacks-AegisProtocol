@@ -86,6 +86,10 @@ class LLMRateLimited(LLMError):
     status_code = 429
     error_code = "llm_rate_limited"
 
+    def __init__(self, message: str, retry_after: Optional[float] = None):
+        super().__init__(message)
+        self.retry_after = retry_after
+
 
 class LLMTimeout(LLMError):
     """Raised when the LLM request times out after retries."""
@@ -99,6 +103,109 @@ class LLMResponseError(LLMError):
 
     status_code = 502
     error_code = "llm_response_error"
+
+
+class LLMSchemaRejected(LLMError):
+    """Raised when provider rejects json_schema response_format (400).
+    
+    The caller should downgrade to json_object and cache that decision.
+    """
+
+    status_code = 400
+    error_code = "llm_schema_rejected"
+
+
+class LLMValidationFailed(LLMError):
+    """Raised when generation fails schema validation (e.g. json_validate_failed).
+    
+    The caller should attempt ONE repair retry on the same model, then fallback.
+    """
+
+    status_code = 400
+    error_code = "llm_validation_failed"
+
+
+# ---------------------------------------------------------------------------
+# Shared rate-limit cooldown and schema-downgrade cache (process-wide)
+# ---------------------------------------------------------------------------
+
+_cooldown_until: float = 0.0  # monotonic timestamp; 0 = no cooldown
+_downgrade_cache: dict[tuple[str, str], bool] = {}  # (model, schema_name) -> downgraded
+_semaphore: Optional[asyncio.Semaphore] = None
+
+
+def _get_semaphore() -> asyncio.Semaphore:
+    """Return (or create) the shared concurrency semaphore."""
+    global _semaphore
+    if _semaphore is None:
+        settings = get_settings()
+        _semaphore = asyncio.Semaphore(settings.LLM_MAX_CONCURRENCY)
+    return _semaphore
+
+
+def _set_cooldown(retry_after: Optional[float]) -> None:
+    """Set a shared cooldown timestamp so concurrent callers wait instead of stampeding."""
+    global _cooldown_until
+    if retry_after is not None:
+        _cooldown_until = time.monotonic() + min(retry_after, 60.0)
+    else:
+        # Default cooldown: brief backoff
+        _cooldown_until = time.monotonic() + 5.0
+
+
+def _get_cooldown_remaining() -> float:
+    """Return seconds remaining in the shared cooldown, or 0 if none."""
+    return max(0.0, _cooldown_until - time.monotonic())
+
+
+def _is_downgraded(model: str, schema_name: str) -> bool:
+    """Check if (model, schema_name) has been cached as schema-downgraded."""
+    return _downgrade_cache.get((model, schema_name), False)
+
+
+def _mark_downgraded(model: str, schema_name: str) -> None:
+    """Cache that (model, schema_name) requires json_object instead of json_schema."""
+    _downgrade_cache[(model, schema_name)] = True
+
+
+def to_strict_json_schema(schema: Type[BaseModel]) -> Dict[str, Any]:
+    """Produce a provider-compatible strict JSON schema from a Pydantic model.
+
+    - additionalProperties: false on every object
+    - all properties listed in `required`
+    - unsupported keywords removed (minimum/maximum/default/format/pattern)
+    - Literal enums preserved
+    - $defs inlined if needed
+    """
+    raw = schema.model_json_schema()
+    strict = _make_strict_schema(raw)
+
+    # Remove unsupported keywords at all levels
+    def _strip_unsupported(node: Any) -> Any:
+        if isinstance(node, dict):
+            out = {}
+            for k, v in node.items():
+                if k in ("minimum", "maximum", "default", "format", "pattern"):
+                    continue
+                out[k] = _strip_unsupported(v)
+            return out
+        if isinstance(node, list):
+            return [_strip_unsupported(item) for item in node]
+        return node
+
+    return _strip_unsupported(strict)
+
+
+def _build_json_schema_format(schema: Type[BaseModel]) -> Dict[str, Any]:
+    raw_schema = to_strict_json_schema(schema)
+    return {
+        "type": "json_schema",
+        "json_schema": {
+            "name": schema.__name__,
+            "strict": True,
+            "schema": raw_schema,
+        },
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -228,156 +335,209 @@ async def _call_once_with_retries(
     response_format: Optional[Dict[str, Any]],
     reasoning_effort: str,
     max_retries: int,
+    schema_name: Optional[str] = None,
 ) -> tuple[str, int, Dict[str, int], Optional[Dict[str, Any]]]:
     """Execute chat completion with backoff+jitter retries and schema downgrade.
+
+    Acquires the shared concurrency semaphore, checks the shared 429 cooldown,
+    and caches schema-downgrade decisions per (model, schema_name).
 
     Returns:
         (content, attempts_used, token_usage, effective_response_format)
     """
-    attempts = 0
-    active_format = response_format
-    total_attempts = 1 + max(0, max_retries)
-    last_exc: Optional[Exception] = None
+    semaphore = _get_semaphore()
+    async with semaphore:
+        attempts = 0
+        active_format = response_format
+        total_attempts = 1 + max(0, max_retries)
+        last_exc: Optional[Exception] = None
 
-    while attempts < total_attempts:
-        attempts += 1
-        kwargs = _build_completion_kwargs(
-            model=model,
-            messages=messages,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            response_format=active_format,
-            reasoning_effort=reasoning_effort,
-        )
-        try:
-            resp = await client.chat.completions.create(**kwargs)
-            choice = resp.choices[0] if resp.choices else None
-            raw_content = getattr(getattr(choice, "message", None), "content", None)
-            if not raw_content or not str(raw_content).strip():
-                raise LLMResponseError("LLM returned empty message content")
-            content = _THINK_BLOCK_RE.sub("", str(raw_content)).strip()
-            if not content:
-                raise LLMResponseError("LLM returned only reasoning tokens with no content")
-
-            usage_obj = getattr(resp, "usage", None)
-            usage = {
-                "prompt_tokens": int(getattr(usage_obj, "prompt_tokens", 0) or 0),
-                "completion_tokens": int(getattr(usage_obj, "completion_tokens", 0) or 0),
-                "total_tokens": int(getattr(usage_obj, "total_tokens", 0) or 0),
-            }
-            return content, attempts, usage, active_format
-
-        except (AuthenticationError, PermissionDeniedError) as exc:
-            status = getattr(exc, "status_code", 401)
-            logger.error(
-                "LLM authentication failed (status=%s, model=%s) — LLM_API_KEY is invalid or revoked",
-                status,
-                model,
-            )
-            raise LLMAuthError(
-                "LLM provider rejected the API key. Verify LLM_API_KEY is valid and active."
-            ) from exc
-
-        except BadRequestError as exc:
-            if (
-                active_format is not None
-                and active_format.get("type") == "json_schema"
-                and _is_schema_rejection(exc)
-            ):
-                logger.warning(
-                    "Provider rejected json_schema response_format for model=%s; "
-                    "downgrading to json_object",
-                    model,
-                )
-                active_format = {"type": "json_object"}
-                # Don't count schema downgrade against transport retries
-                attempts -= 1
-                total_attempts = max(total_attempts, attempts + 1)
-                continue
-            raise LLMResponseError(f"LLM bad request: {exc}") from exc
-
-        except RateLimitError as exc:
-            last_exc = exc
-            if attempts >= total_attempts:
-                break
-            retry_after = _extract_retry_after(exc)
-            delay = (
-                retry_after
-                if retry_after is not None
-                else (0.5 * (2 ** (attempts - 1))) + random.uniform(0.0, 0.25)
-            )
+        # Check shared cooldown before starting
+        cooldown_remaining = _get_cooldown_remaining()
+        if cooldown_remaining > 0:
             logger.warning(
-                "LLM rate limited (model=%s, attempt=%d/%d); sleeping %.2fs",
+                "LLM shared cooldown active; waiting %.2fs before call (model=%s)",
+                cooldown_remaining,
                 model,
-                attempts,
-                total_attempts,
-                delay,
             )
-            await asyncio.sleep(delay)
+            await asyncio.sleep(cooldown_remaining)
 
-        except APITimeoutError as exc:
-            last_exc = exc
-            if attempts >= total_attempts:
-                break
-            delay = (0.5 * (2 ** (attempts - 1))) + random.uniform(0.0, 0.25)
-            logger.warning(
-                "LLM timeout (model=%s, attempt=%d/%d); retrying in %.2fs",
+        # Check downgrade cache: if (model, schema_name) was previously downgraded,
+        # start with json_object instead of json_schema
+        if (
+            active_format is not None
+            and active_format.get("type") == "json_schema"
+            and schema_name is not None
+            and _is_downgraded(model, schema_name)
+        ):
+            logger.info(
+                "Using cached json_object downgrade for model=%s schema=%s",
                 model,
-                attempts,
-                total_attempts,
-                delay,
+                schema_name,
             )
-            await asyncio.sleep(delay)
+            active_format = {"type": "json_object"}
 
-        except APIConnectionError as exc:
-            last_exc = exc
-            if attempts >= total_attempts:
-                break
-            delay = (0.5 * (2 ** (attempts - 1))) + random.uniform(0.0, 0.25)
-            logger.warning(
-                "LLM connection error (model=%s, attempt=%d/%d); retrying in %.2fs",
-                model,
-                attempts,
-                total_attempts,
-                delay,
+        while attempts < total_attempts:
+            attempts += 1
+            kwargs = _build_completion_kwargs(
+                model=model,
+                messages=messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                response_format=active_format,
+                reasoning_effort=reasoning_effort,
             )
-            await asyncio.sleep(delay)
+            try:
+                resp = await client.chat.completions.create(**kwargs)
+                choice = resp.choices[0] if resp.choices else None
+                raw_content = getattr(getattr(choice, "message", None), "content", None)
+                if not raw_content or not str(raw_content).strip():
+                    raise LLMResponseError("LLM returned empty message content")
+                content = _THINK_BLOCK_RE.sub("", str(raw_content)).strip()
+                if not content:
+                    raise LLMResponseError("LLM returned only reasoning tokens with no content")
 
-        except APIStatusError as exc:
-            if (
-                active_format is not None
-                and active_format.get("type") == "json_schema"
-                and _is_schema_rejection(exc)
-            ):
-                logger.warning(
-                    "Provider rejected json_schema response_format (status=%s); "
-                    "downgrading to json_object",
-                    exc.status_code,
-                )
-                active_format = {"type": "json_object"}
-                attempts -= 1
-                total_attempts = max(total_attempts, attempts + 1)
-                continue
-            last_exc = exc
-            if exc.status_code >= 500 and attempts < total_attempts:
-                delay = (0.5 * (2 ** (attempts - 1))) + random.uniform(0.0, 0.25)
-                await asyncio.sleep(delay)
-                continue
-            if exc.status_code in (401, 403):
+                usage_obj = getattr(resp, "usage", None)
+                usage = {
+                    "prompt_tokens": int(getattr(usage_obj, "prompt_tokens", 0) or 0),
+                    "completion_tokens": int(getattr(usage_obj, "completion_tokens", 0) or 0),
+                    "total_tokens": int(getattr(usage_obj, "total_tokens", 0) or 0),
+                }
+                return content, attempts, usage, active_format
+
+            except (AuthenticationError, PermissionDeniedError) as exc:
+                status = getattr(exc, "status_code", 401)
                 logger.error(
                     "LLM authentication failed (status=%s, model=%s) — LLM_API_KEY is invalid or revoked",
-                    exc.status_code,
+                    status,
                     model,
                 )
                 raise LLMAuthError(
                     "LLM provider rejected the API key. Verify LLM_API_KEY is valid and active."
                 ) from exc
-            if exc.status_code == 429:
-                raise LLMRateLimited(f"LLM rate limited: {exc}") from exc
-            raise LLMResponseError(f"LLM API error ({exc.status_code}): {exc}") from exc
+
+            except BadRequestError as exc:
+                error_msg = str(exc).lower()
+                # Check for schema/response_format rejection
+                if (
+                    active_format is not None
+                    and active_format.get("type") == "json_schema"
+                    and _is_schema_rejection(exc)
+                ):
+                    logger.warning(
+                        "Provider rejected json_schema response_format for model=%s; "
+                        "downgrading to json_object",
+                        model,
+                    )
+                    if schema_name is not None:
+                        _mark_downgraded(model, schema_name)
+                    active_format = {"type": "json_object"}
+                    attempts -= 1
+                    total_attempts = max(total_attempts, attempts + 1)
+                    continue
+                # Check for validation failure (json_validate_failed with failed_generation)
+                if "json_validate_failed" in error_msg or "failed_generation" in error_msg:
+                    raise LLMValidationFailed(
+                        f"LLM generation failed schema validation: {exc}"
+                    ) from exc
+                raise LLMResponseError(f"LLM bad request: {exc}") from exc
+
+            except RateLimitError as exc:
+                last_exc = exc
+                retry_after = _extract_retry_after(exc)
+                _set_cooldown(retry_after)
+                # Respect max wait before checking attempts
+                max_wait = get_settings().LLM_MAX_WAIT_SECONDS
+                delay = (
+                    retry_after
+                    if retry_after is not None
+                    else (0.5 * (2 ** (attempts - 1))) + random.uniform(0.0, 0.25)
+                )
+                if delay > max_wait:
+                    raise LLMRateLimited(
+                        f"LLM rate limited; max wait {max_wait}s exceeded",
+                        retry_after=retry_after,
+                    ) from exc
+                if attempts >= total_attempts:
+                    break
+                logger.warning(
+                    "LLM rate limited (model=%s, attempt=%d/%d); sleeping %.2fs",
+                    model,
+                    attempts,
+                    total_attempts,
+                    delay,
+                )
+                await asyncio.sleep(delay)
+
+            except APITimeoutError as exc:
+                last_exc = exc
+                if attempts >= total_attempts:
+                    break
+                delay = (0.5 * (2 ** (attempts - 1))) + random.uniform(0.0, 0.25)
+                logger.warning(
+                    "LLM timeout (model=%s, attempt=%d/%d); retrying in %.2fs",
+                    model,
+                    attempts,
+                    total_attempts,
+                    delay,
+                )
+                await asyncio.sleep(delay)
+
+            except APIConnectionError as exc:
+                last_exc = exc
+                if attempts >= total_attempts:
+                    break
+                delay = (0.5 * (2 ** (attempts - 1))) + random.uniform(0.0, 0.25)
+                logger.warning(
+                    "LLM connection error (model=%s, attempt=%d/%d); retrying in %.2fs",
+                    model,
+                    attempts,
+                    total_attempts,
+                    delay,
+                )
+                await asyncio.sleep(delay)
+
+            except APIStatusError as exc:
+                if (
+                    active_format is not None
+                    and active_format.get("type") == "json_schema"
+                    and _is_schema_rejection(exc)
+                ):
+                    logger.warning(
+                        "Provider rejected json_schema response_format (status=%s); "
+                        "downgrading to json_object",
+                        exc.status_code,
+                    )
+                    if schema_name is not None:
+                        _mark_downgraded(model, schema_name)
+                    active_format = {"type": "json_object"}
+                    attempts -= 1
+                    total_attempts = max(total_attempts, attempts + 1)
+                    continue
+                last_exc = exc
+                if exc.status_code >= 500 and attempts < total_attempts:
+                    delay = (0.5 * (2 ** (attempts - 1))) + random.uniform(0.0, 0.25)
+                    await asyncio.sleep(delay)
+                    continue
+                if exc.status_code in (401, 403):
+                    logger.error(
+                        "LLM authentication failed (status=%s, model=%s) — LLM_API_KEY is invalid or revoked",
+                        exc.status_code,
+                        model,
+                    )
+                    raise LLMAuthError(
+                        "LLM provider rejected the API key. Verify LLM_API_KEY is valid and active."
+                    ) from exc
+                if exc.status_code == 429:
+                    _set_cooldown(_extract_retry_after(exc))
+                    raise LLMRateLimited(f"LLM rate limited: {exc}") from exc
+                raise LLMResponseError(f"LLM API error ({exc.status_code}): {exc}") from exc
 
     if isinstance(last_exc, RateLimitError):
-        raise LLMRateLimited(f"LLM rate limited after {attempts} attempts: {last_exc}") from last_exc
+        raise LLMRateLimited(
+            f"LLM rate limited after {attempts} attempts: {last_exc}",
+            retry_after=_extract_retry_after(last_exc),
+        ) from last_exc
     if isinstance(last_exc, APITimeoutError):
         raise LLMTimeout(f"LLM timed out after {attempts} attempts: {last_exc}") from last_exc
     if isinstance(last_exc, LLMError):
@@ -393,6 +553,7 @@ async def _run_with_fallback(
     response_format: Optional[Dict[str, Any]],
     model: Optional[str],
     client: Optional[AsyncOpenAI],
+    schema_name: Optional[str] = None,
 ) -> tuple[str, str, int, Dict[str, int], Optional[Dict[str, Any]]]:
     """Run primary model with retries, then one-time fallback to LLM_FALLBACK_MODEL."""
     settings = get_settings()
@@ -403,67 +564,115 @@ async def _run_with_fallback(
 
     start = time.monotonic()
     total_attempts = 0
+
     try:
-        try:
-            content, attempts, usage, eff_fmt = await _call_once_with_retries(
-                client=active_client,
-                model=primary_model,
-                messages=messages,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                response_format=response_format,
-                reasoning_effort=settings.LLM_REASONING_EFFORT,
-                max_retries=settings.LLM_MAX_RETRIES,
-            )
-            total_attempts += attempts
-            latency_ms = int((time.monotonic() - start) * 1000)
-            logger.info(
-                "LLM call completed model=%s latency_ms=%d attempts=%d "
-                "prompt_tokens=%d completion_tokens=%d total_tokens=%d",
-                primary_model,
-                latency_ms,
-                total_attempts,
-                usage["prompt_tokens"],
-                usage["completion_tokens"],
-                usage["total_tokens"],
-            )
-            return content, primary_model, total_attempts, usage, eff_fmt
+        content, attempts, usage, eff_fmt = await _call_once_with_retries(
+            client=active_client,
+            model=primary_model,
+            messages=messages,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            response_format=response_format,
+            reasoning_effort=settings.LLM_REASONING_EFFORT,
+            max_retries=settings.LLM_MAX_RETRIES,
+            schema_name=schema_name,
+        )
+        total_attempts += attempts
+        latency_ms = int((time.monotonic() - start) * 1000)
+        logger.info(
+            "LLM call completed model=%s latency_ms=%d attempts=%d "
+            "prompt_tokens=%d completion_tokens=%d total_tokens=%d",
+            primary_model,
+            latency_ms,
+            total_attempts,
+            usage["prompt_tokens"],
+            usage["completion_tokens"],
+            usage["total_tokens"],
+        )
+        return content, primary_model, total_attempts, usage, eff_fmt
 
-        except (LLMAuthError, LLMNotConfigured):
-            raise
+    except (LLMAuthError, LLMNotConfigured):
+        raise
 
-        except LLMError as primary_err:
-            if not fallback_model or fallback_model == primary_model:
-                raise
+    except LLMResponseError:
+        # Unrelated 400 or other response error: no fallback (B2.iii)
+        raise
+
+    except LLMError as primary_err:
+        # Check if this is a validation failure that deserves a repair retry
+        if isinstance(primary_err, LLMValidationFailed):
             logger.warning(
-                "Primary model=%s failed (%s); attempting one-time fallback model=%s",
+                "Primary model=%s validation failed (%s); attempting repair retry on same model",
                 primary_model,
                 type(primary_err).__name__,
-                fallback_model,
             )
-            content, fb_attempts, usage, eff_fmt = await _call_once_with_retries(
-                client=active_client,
-                model=fallback_model,
-                messages=messages,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                response_format=response_format,
-                reasoning_effort=settings.LLM_REASONING_EFFORT,
-                max_retries=0,
-            )
-            total_attempts += fb_attempts
-            latency_ms = int((time.monotonic() - start) * 1000)
-            logger.info(
-                "LLM fallback completed model=%s latency_ms=%d attempts=%d "
-                "prompt_tokens=%d completion_tokens=%d total_tokens=%d",
-                fallback_model,
-                latency_ms,
-                total_attempts,
-                usage["prompt_tokens"],
-                usage["completion_tokens"],
-                usage["total_tokens"],
-            )
-            return content, fallback_model, total_attempts, usage, eff_fmt
+            repair_messages = messages + [
+                {
+                    "role": "user",
+                    "content": (
+                        "Your previous response failed schema validation. "
+                        "Return ONLY a corrected JSON object matching the schema."
+                    ),
+                },
+            ]
+            try:
+                content, rb_attempts, usage, eff_fmt = await _call_once_with_retries(
+                    client=active_client,
+                    model=primary_model,
+                    messages=repair_messages,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    response_format=response_format,
+                    reasoning_effort=settings.LLM_REASONING_EFFORT,
+                    max_retries=0,
+                    schema_name=schema_name,
+                )
+                total_attempts += rb_attempts
+                latency_ms = int((time.monotonic() - start) * 1000)
+                logger.info(
+                    "LLM repair retry completed model=%s latency_ms=%d attempts=%d",
+                    primary_model,
+                    latency_ms,
+                    rb_attempts,
+                )
+                return content, primary_model, total_attempts, usage, eff_fmt
+            except LLMError:
+                # Repair failed; fall through to fallback below
+                pass
+
+        if not fallback_model or fallback_model == primary_model:
+            raise primary_err
+        logger.warning(
+            "Primary model=%s failed (%s); attempting one-time fallback model=%s",
+            primary_model,
+            type(primary_err).__name__,
+            fallback_model,
+        )
+        content, fb_attempts, usage, eff_fmt = await _call_once_with_retries(
+            client=active_client,
+            model=fallback_model,
+            messages=messages,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            response_format=response_format,
+            reasoning_effort=settings.LLM_REASONING_EFFORT,
+            max_retries=0,
+            schema_name=schema_name,
+        )
+        total_attempts += fb_attempts
+        latency_ms = int((time.monotonic() - start) * 1000)
+        logger.info(
+            "LLM fallback completed model=%s latency_ms=%d attempts=%d "
+            "prompt_tokens=%d completion_tokens=%d total_tokens=%d",
+            fallback_model,
+            latency_ms,
+            total_attempts,
+            usage["prompt_tokens"],
+            usage["completion_tokens"],
+            usage["total_tokens"],
+        )
+        return content, fallback_model, total_attempts, usage, eff_fmt
+
     finally:
         if own_client:
             try:
@@ -541,6 +750,7 @@ async def generate_json(
         response_format=response_format,
         model=model,
         client=client,
+        schema_name=schema.__name__,
     )
 
     cleaned = _strip_reasoning_and_fences(content)

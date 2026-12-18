@@ -90,6 +90,12 @@ class Settings(BaseSettings):
     TAVILY_SEARCH_DEPTH: str = Field(default="basic")
 
     # ------------------------------------------------------------------
+    # LLM throughput / rate-limit handling
+    # ------------------------------------------------------------------
+    LLM_MAX_CONCURRENCY: int = Field(default=2)
+    LLM_MAX_WAIT_SECONDS: float = Field(default=30.0)
+
+    # ------------------------------------------------------------------
     # Search / scraping (optional integrations)
     # ------------------------------------------------------------------
     APIFY_TOKEN: Optional[SecretStr] = Field(default=None)
