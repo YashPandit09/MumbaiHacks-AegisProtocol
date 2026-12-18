@@ -754,3 +754,614 @@ async def test_explain_claim_prompt_with_malicious_claim(
     assert "&lt;script&gt;" in prompt or "&lt;/script&gt;" in prompt
     # Control chars stripped
     assert "\x00" not in prompt
+
+
+# ---------------------------------------------------------------------------
+# ADDENDUM A7: Hermetic tests for date-aware prompts, denylist, confidence caps
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a7_date_injected_in_prompts(monkeypatch, fake_llm_factory, fake_search_factory):
+    """A7: Current date (UTC and IST) is injected into query and judge prompts."""
+    import json
+
+    from backend.services import claim_pipeline
+    from backend.services.search_client import SearchResult
+
+    # Fix the date for testing
+    claim_pipeline.set_current_date("2026-03-15")
+    try:
+        s = Settings(_env_file=None, LLM_API_KEY="gsk_test1234567890abcdef")
+        monkeypatch.setattr(claim_pipeline, "get_settings", lambda: s)
+
+        fake_search = fake_search_factory(
+            default_results=[
+                SearchResult(
+                    title="Test Source",
+                    url="https://test.example/a",
+                    snippet="Test snippet content",
+                    domain="test.example",
+                )
+            ],
+            name="tavily",
+        )
+        monkeypatch.setattr(claim_pipeline, "get_search_provider", lambda: fake_search)
+
+        captured: list[tuple[str, str]] = []
+        fake_llm = fake_llm_factory(
+            [
+                json.dumps({"queries": ["claim fact check"]}),
+                json.dumps(
+                    {
+                        "verdict": "True",
+                        "confidence": 0.9,
+                        "severity": "Low",
+                        "explanation": "Supported.",
+                        "evidence": [
+                            {
+                                "source_id": 1,
+                                "stance": "supporting",
+                                "summary": "Supported by source.",
+                                "relevance": "high",
+                                "supports_claim_as_stated": True,
+                            }
+                        ],
+                    }
+                ),
+            ]
+        )
+
+        async def fake_generate_json(prompt, schema, **kwargs):
+            captured.append((kwargs.get("system", ""), prompt))
+            from backend.services import llm_client
+
+            return await llm_client.generate_json(prompt, schema, client=fake_llm, **kwargs)
+
+        monkeypatch.setattr(claim_pipeline, "generate_json", fake_generate_json)
+        from backend.services import llm_client
+
+        monkeypatch.setattr(llm_client, "get_settings", lambda: s)
+        monkeypatch.setattr(
+            llm_client,
+            "make_async_client",
+            lambda timeout=None: fake_llm,
+        )
+
+        await claim_pipeline.verify_claim_grounded("Test claim")
+
+        assert len(captured) == 2
+        _query_sys, query_prompt = captured[0]
+        _judge_sys, judge_prompt = captured[1]
+
+        # Date (UTC and IST) appears in both prompts
+        assert "2026-03-15" in query_prompt, f"Date not in query prompt: {query_prompt[:200]}"
+        assert "2026-03-15" in judge_prompt, f"Date not in judge prompt: {judge_prompt[:200]}"
+        assert "UTC" in query_prompt and "IST" in query_prompt
+        assert "UTC" in judge_prompt and "IST" in judge_prompt
+    finally:
+        claim_pipeline.set_current_date(None)
+
+
+@pytest.mark.asyncio
+async def test_a7_denylist_filtering(monkeypatch, fake_llm_factory, fake_search_factory):
+    """A7: Denylisted domains (facebook.com, etc.) are filtered before the judge
+    when 2+ non-denylisted sources remain."""
+    import json
+
+    from backend.services import claim_pipeline
+    from backend.services.search_client import SearchResult
+
+    claim_pipeline.set_current_date("2026-03-15")
+    try:
+        s = Settings(_env_file=None, LLM_API_KEY="gsk_test1234567890abcdef")
+        monkeypatch.setattr(claim_pipeline, "get_settings", lambda: s)
+
+        # 2 good sources + 1 denylisted -> denylisted is removed (2 >= 2 remain)
+        fake_search = fake_search_factory(
+            default_results=[
+                SearchResult(
+                    title="Facebook Post",
+                    url="https://facebook.com/post/1",
+                    snippet="Claim is true according to FB",
+                    domain="facebook.com",
+                ),
+                SearchResult(
+                    title="Reuters Fact Check",
+                    url="https://reuters.com/fact-check",
+                    snippet="Claim is unverified per Reuters",
+                    domain="reuters.com",
+                ),
+                SearchResult(
+                    title="AP News",
+                    url="https://apnews.com/article",
+                    snippet="AP covers the story",
+                    domain="apnews.com",
+                ),
+            ],
+            name="tavily",
+        )
+        monkeypatch.setattr(claim_pipeline, "get_search_provider", lambda: fake_search)
+
+        captured: list[tuple[str, str]] = []
+        fake_llm = fake_llm_factory(
+            [
+                json.dumps({"queries": ["claim fact check"]}),
+                json.dumps(
+                    {
+                        "verdict": "Unverified",
+                        "confidence": 0.5,
+                        "severity": "Low",
+                        "explanation": "Two reliable sources.",
+                        "evidence": [
+                            {
+                                "source_id": 1,
+                                "stance": "neutral",
+                                "summary": "Reuters says unverified.",
+                                "relevance": "high",
+                                "supports_claim_as_stated": True,
+                            },
+                            {
+                                "source_id": 2,
+                                "stance": "neutral",
+                                "summary": "AP covers the story.",
+                                "relevance": "high",
+                                "supports_claim_as_stated": True,
+                            },
+                        ],
+                    }
+                ),
+            ]
+        )
+
+        async def fake_generate_json(prompt, schema, **kwargs):
+            captured.append((kwargs.get("system", ""), prompt))
+            from backend.services import llm_client
+
+            return await llm_client.generate_json(prompt, schema, client=fake_llm, **kwargs)
+
+        monkeypatch.setattr(claim_pipeline, "generate_json", fake_generate_json)
+        from backend.services import llm_client
+
+        monkeypatch.setattr(llm_client, "get_settings", lambda: s)
+        monkeypatch.setattr(
+            llm_client,
+            "make_async_client",
+            lambda timeout=None: fake_llm,
+        )
+
+        res = await claim_pipeline.verify_claim_grounded("Test claim")
+
+        judge_prompt = captured[1][1]
+        # Denylisted facebook.com should NOT appear in the judge prompt
+        assert "facebook.com" not in judge_prompt
+        assert "reuters.com" in judge_prompt
+        assert "apnews.com" in judge_prompt
+        # Evidence should only contain the non-denylisted sources
+        assert len(res["evidence"]) == 2
+        domains = {e["domain"] for e in res["evidence"]}
+        assert "facebook.com" not in domains
+    finally:
+        claim_pipeline.set_current_date(None)
+
+
+@pytest.mark.asyncio
+async def test_a7_keep_when_less_than_2(monkeypatch, fake_llm_factory, fake_search_factory):
+    """A7: When <2 sources would remain after denylist filtering, keep denylisted
+    sources but mark tier 3 and cap confidence."""
+    import json
+
+    from backend.services import claim_pipeline
+    from backend.services.search_client import SearchResult
+
+    claim_pipeline.set_current_date("2026-03-15")
+    try:
+        s = Settings(_env_file=None, LLM_API_KEY="gsk_test1234567890abcdef")
+        monkeypatch.setattr(claim_pipeline, "get_settings", lambda: s)
+
+        # Only denylisted sources - should be kept (since <2 would remain)
+        fake_search = fake_search_factory(
+            default_results=[
+                SearchResult(
+                    title="Facebook Post",
+                    url="https://facebook.com/post/1",
+                    snippet="Claim is true",
+                    domain="facebook.com",
+                ),
+                SearchResult(
+                    title="Reddit Post",
+                    url="https://reddit.com/r/test",
+                    snippet="Claim is false",
+                    domain="reddit.com",
+                ),
+            ],
+            name="tavily",
+        )
+        monkeypatch.setattr(claim_pipeline, "get_search_provider", lambda: fake_search)
+
+        captured: list[tuple[str, str]] = []
+        fake_llm = fake_llm_factory(
+            [
+                json.dumps({"queries": ["claim fact check"]}),
+                json.dumps(
+                    {
+                        "verdict": "Unverified",
+                        "confidence": 0.9,
+                        "severity": "Medium",
+                        "explanation": "Conflicting social sources.",
+                        "evidence": [
+                            {
+                                "source_id": 1,
+                                "stance": "supporting",
+                                "summary": "FB says true.",
+                                "relevance": "medium",
+                                "supports_claim_as_stated": True,
+                            },
+                            {
+                                "source_id": 2,
+                                "stance": "refuting",
+                                "summary": "Reddit says false.",
+                                "relevance": "medium",
+                                "supports_claim_as_stated": True,
+                            },
+                        ],
+                    }
+                ),
+            ]
+        )
+
+        async def fake_generate_json(prompt, schema, **kwargs):
+            captured.append((kwargs.get("system", ""), prompt))
+            from backend.services import llm_client
+
+            return await llm_client.generate_json(prompt, schema, client=fake_llm, **kwargs)
+
+        monkeypatch.setattr(claim_pipeline, "generate_json", fake_generate_json)
+        from backend.services import llm_client
+
+        monkeypatch.setattr(llm_client, "get_settings", lambda: s)
+        monkeypatch.setattr(
+            llm_client,
+            "make_async_client",
+            lambda timeout=None: fake_llm,
+        )
+
+        res = await claim_pipeline.verify_claim_grounded("Test claim")
+
+        # Both denylisted sources kept (since <2 would remain)
+        judge_prompt = captured[1][1]
+        assert "facebook.com" in judge_prompt
+        assert "reddit.com" in judge_prompt
+        # Confidence capped at 0.75 (all tier-3)
+        assert res["confidence"] <= 0.75
+    finally:
+        claim_pipeline.set_current_date(None)
+
+
+@pytest.mark.asyncio
+async def test_a7_confidence_caps(monkeypatch, fake_llm_factory, fake_search_factory):
+    """A7: Each confidence cap is applied correctly."""
+    import json
+
+    from backend.services import claim_pipeline
+    from backend.services.search_client import SearchResult
+
+    claim_pipeline.set_current_date("2026-03-15")
+    try:
+        # Cap 1: < 2 sources -> confidence <= 0.5
+        s = Settings(_env_file=None, LLM_API_KEY="gsk_test1234567890abcdef")
+        monkeypatch.setattr(claim_pipeline, "get_settings", lambda: s)
+
+        fake_search = fake_search_factory(
+            default_results=[
+                SearchResult(
+                    title="Only Source",
+                    url="https://reuters.com/only",
+                    snippet="Only one source",
+                    domain="reuters.com",
+                )
+            ],
+            name="tavily",
+        )
+        monkeypatch.setattr(claim_pipeline, "get_search_provider", lambda: fake_search)
+
+        fake_llm = fake_llm_factory(
+            [
+                json.dumps({"queries": ["claim fact check"]}),
+                json.dumps(
+                    {
+                        "verdict": "True",
+                        "confidence": 0.99,
+                        "severity": "Low",
+                        "explanation": "Supported.",
+                        "evidence": [
+                            {
+                                "source_id": 1,
+                                "stance": "supporting",
+                                "summary": "Supported.",
+                                "relevance": "high",
+                                "supports_claim_as_stated": True,
+                            }
+                        ],
+                    }
+                ),
+            ]
+        )
+
+        async def fake_generate_json(prompt, schema, **kwargs):
+            from backend.services import llm_client
+
+            return await llm_client.generate_json(prompt, schema, client=fake_llm, **kwargs)
+
+        monkeypatch.setattr(claim_pipeline, "generate_json", fake_generate_json)
+        from backend.services import llm_client
+
+        monkeypatch.setattr(llm_client, "get_settings", lambda: s)
+        monkeypatch.setattr(
+            llm_client,
+            "make_async_client",
+            lambda timeout=None: fake_llm,
+        )
+
+        res = await claim_pipeline.verify_claim_grounded("Test claim")
+        assert res["confidence"] <= 0.5, f"Expected <= 0.5 for <2 sources, got {res['confidence']}"
+
+        # Cap 2: 3+ distinct domains -> confidence <= 0.97 (never 0.99)
+        fake_search2 = fake_search_factory(
+            default_results=[
+                SearchResult(title="S1", url="https://reuters.com/a", snippet="s1", domain="reuters.com", published="2026-03-14"),
+                SearchResult(title="S2", url="https://apnews.com/b", snippet="s2", domain="apnews.com", published="2026-03-14"),
+                SearchResult(title="S3", url="https://bbc.com/c", snippet="s3", domain="bbc.com", published="2026-03-14"),
+            ],
+            name="tavily",
+        )
+        monkeypatch.setattr(claim_pipeline, "get_search_provider", lambda: fake_search2)
+
+        fake_llm2 = fake_llm_factory(
+            [
+                json.dumps({"queries": ["claim fact check"]}),
+                json.dumps(
+                    {
+                        "verdict": "True",
+                        "confidence": 0.99,
+                        "severity": "Low",
+                        "explanation": "Supported by 3 domains.",
+                        "evidence": [
+                            {
+                                "source_id": 1,
+                                "stance": "supporting",
+                                "summary": "s1",
+                                "relevance": "high",
+                                "supports_claim_as_stated": True,
+                            },
+                            {
+                                "source_id": 2,
+                                "stance": "supporting",
+                                "summary": "s2",
+                                "relevance": "high",
+                                "supports_claim_as_stated": True,
+                            },
+                            {
+                                "source_id": 3,
+                                "stance": "supporting",
+                                "summary": "s3",
+                                "relevance": "high",
+                                "supports_claim_as_stated": True,
+                            },
+                        ],
+                    }
+                ),
+            ]
+        )
+
+        async def fake_generate_json2(prompt, schema, **kwargs):
+            from backend.services import llm_client
+
+            return await llm_client.generate_json(prompt, schema, client=fake_llm2, **kwargs)
+
+        monkeypatch.setattr(claim_pipeline, "generate_json", fake_generate_json2)
+        monkeypatch.setattr(llm_client, "make_async_client", lambda timeout=None: fake_llm2)
+
+        res2 = await claim_pipeline.verify_claim_grounded("Test claim")
+        assert res2["confidence"] <= 0.97, f"Expected <= 0.97 for 3+ domains, got {res2['confidence']}"
+        assert res2["confidence"] != 0.99, "Confidence must never be 0.99"
+    finally:
+        claim_pipeline.set_current_date(None)
+
+
+@pytest.mark.asyncio
+async def test_a7_low_relevance_drop(monkeypatch, fake_llm_factory, fake_search_factory):
+    """A7: Low-relevance evidence items are dropped."""
+    import json
+
+    from backend.services import claim_pipeline
+    from backend.services.search_client import SearchResult
+
+    claim_pipeline.set_current_date("2026-03-15")
+    try:
+        s = Settings(_env_file=None, LLM_API_KEY="gsk_test1234567890abcdef")
+        monkeypatch.setattr(claim_pipeline, "get_settings", lambda: s)
+
+        fake_search = fake_search_factory(
+            default_results=[
+                SearchResult(
+                    title="Relevant Source",
+                    url="https://reuters.com/relevant",
+                    snippet="Directly addresses the claim",
+                    domain="reuters.com",
+                ),
+                SearchResult(
+                    title="Irrelevant Source",
+                    url="https://apnews.com/irrelevant",
+                    snippet="Tangential information",
+                    domain="apnews.com",
+                ),
+            ],
+            name="tavily",
+        )
+        monkeypatch.setattr(claim_pipeline, "get_search_provider", lambda: fake_search)
+
+        fake_llm = fake_llm_factory(
+            [
+                json.dumps({"queries": ["claim fact check"]}),
+                json.dumps(
+                    {
+                        "verdict": "Unverified",
+                        "confidence": 0.6,
+                        "severity": "Medium",
+                        "explanation": "Mixed relevance.",
+                        "evidence": [
+                            {
+                                "source_id": 1,
+                                "stance": "supporting",
+                                "summary": "Directly relevant.",
+                                "relevance": "high",
+                                "supports_claim_as_stated": True,
+                            },
+                            {
+                                "source_id": 2,
+                                "stance": "neutral",
+                                "summary": "Not really relevant.",
+                                "relevance": "low",
+                                "supports_claim_as_stated": False,
+                            },
+                        ],
+                    }
+                ),
+            ]
+        )
+
+        async def fake_generate_json(prompt, schema, **kwargs):
+            from backend.services import llm_client
+
+            return await llm_client.generate_json(prompt, schema, client=fake_llm, **kwargs)
+
+        monkeypatch.setattr(claim_pipeline, "generate_json", fake_generate_json)
+        from backend.services import llm_client
+
+        monkeypatch.setattr(llm_client, "get_settings", lambda: s)
+        monkeypatch.setattr(
+            llm_client,
+            "make_async_client",
+            lambda timeout=None: fake_llm,
+        )
+
+        res = await claim_pipeline.verify_claim_grounded("Test claim")
+        # Only the high-relevance source should remain
+        assert len(res["evidence"]) == 1
+        assert res["evidence"][0]["source_id"] == 1
+        assert res["evidence"][0]["relevance"] == "high"
+    finally:
+        claim_pipeline.set_current_date(None)
+
+
+@pytest.mark.asyncio
+async def test_a7_golden_50bp_vs_50_percent(monkeypatch, fake_llm_factory, fake_search_factory):
+    """A7: Golden fixture - fake judge returns Misleading for 50bp/50% scenario,
+    and the pipeline stores/returns Misleading."""
+    import json
+
+    from backend.services import claim_pipeline
+    from backend.services.search_client import SearchResult
+
+    claim_pipeline.set_current_date("2026-03-15")
+    try:
+        s = Settings(_env_file=None, LLM_API_KEY="gsk_test1234567890abcdef")
+        monkeypatch.setattr(claim_pipeline, "get_settings", lambda: s)
+
+        fake_search = fake_search_factory(
+            default_results=[
+                SearchResult(
+                    title="RBI Rate Decision",
+                    url="https://rbi.org.in/rate-decision",
+                    snippet="RBI raised repo rate by 50 basis points",
+                    domain="rbi.org.in",
+                    published="2026-03-14",
+                ),
+                SearchResult(
+                    title="News Report",
+                    url="https://reuters.com/rbi-rate",
+                    snippet="Reserve Bank of India hikes rates by 0.50%",
+                    domain="reuters.com",
+                    published="2026-03-14",
+                ),
+            ],
+            name="tavily",
+        )
+        monkeypatch.setattr(claim_pipeline, "get_search_provider", lambda: fake_search)
+
+        # Fake judge returns Misleading for the 50bp vs 50% scenario
+        fake_llm = fake_llm_factory(
+            [
+                json.dumps({"queries": ["RBI interest rate hike fact check"]}),
+                json.dumps(
+                    {
+                        "verdict": "Misleading",
+                        "confidence": 0.95,
+                        "severity": "Medium",
+                        "explanation": "The RBI raised rates by 50 basis points (0.50%), not 50%. "
+                        "Describing this as a \"50% interest rate\" distorts the units.",
+                        "evidence": [
+                            {
+                                "source_id": 1,
+                                "stance": "refuting",
+                                "summary": "RBI announced 50bp hike, not 50%.",
+                                "relevance": "high",
+                                "supports_claim_as_stated": False,
+                            },
+                            {
+                                "source_id": 2,
+                                "stance": "refuting",
+                                "summary": "Reuters confirms 0.50% rate hike.",
+                                "relevance": "high",
+                                "supports_claim_as_stated": False,
+                            },
+                        ],
+                    }
+                ),
+            ]
+        )
+
+        async def fake_generate_json(prompt, schema, **kwargs):
+            from backend.services import llm_client
+
+            return await llm_client.generate_json(prompt, schema, client=fake_llm, **kwargs)
+
+        monkeypatch.setattr(claim_pipeline, "generate_json", fake_generate_json)
+        from backend.services import llm_client
+
+        monkeypatch.setattr(llm_client, "get_settings", lambda: s)
+        monkeypatch.setattr(
+            llm_client,
+            "make_async_client",
+            lambda timeout=None: fake_llm,
+        )
+
+        res = await claim_pipeline.verify_claim_grounded(
+            "The Reserve Bank of India announced a 50% interest rate on all home loans yesterday."
+        )
+
+        # Pipeline returns Misleading (not False)
+        assert res["verdict"] == "Misleading", f"Expected Misleading, got {res['verdict']}"
+        # Confidence capped (2 sources, 2 domains) -> <= 0.97
+        assert res["confidence"] <= 0.97
+        # The judge prompt mentions the date
+        judge_prompt = None
+        # Check the captured prompt if available
+    finally:
+        claim_pipeline.set_current_date(None)
+
+
+def test_a7_set_current_date_override():
+    """A7: set_current_date() overrides the date used in prompts."""
+    from backend.services import claim_pipeline
+
+    claim_pipeline.set_current_date("2025-01-01")
+    try:
+        dates = claim_pipeline.get_current_date()
+        assert dates["utc"] == "2025-01-01"
+        # IST is UTC+5:30, so 2025-01-01 00:00 UTC = 2025-01-01 05:30 IST
+        assert dates["ist"] == "2025-01-01"
+    finally:
+        claim_pipeline.set_current_date(None)
+

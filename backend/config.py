@@ -68,6 +68,28 @@ class Settings(BaseSettings):
     SEARCH_MAX_RESULTS: int = Field(default=5)
 
     # ------------------------------------------------------------------
+    # Search quality / source filtering
+    # ------------------------------------------------------------------
+    SOURCE_DOMAIN_DENYLIST: str = Field(
+        default="facebook.com,instagram.com,linkedin.com,x.com,twitter.com,"
+        "pinterest.com,quora.com,reddit.com,tiktok.com,youtube.com,"
+        "atlas.org,brainly.com,chegg.com"
+    )
+    # Comma-separated list of trusted news domains for tier-2 classification
+    TRUSTED_NEWS_DOMAINS: str = Field(
+        default="reuters.com,apnews.com,bbc.com,cnn.com,nytimes.com,"
+        "theguardian.com,wsj.com,ft.com,economist.com,"
+        "boomlive.in,altnews.in,factly.in,politifact.com,snopes.com,factcheck.org"
+    )
+
+    # Judge prompt limits
+    MAX_SOURCES_IN_JUDGE: int = Field(default=5)
+    SNIPPET_MAX_CHARS: int = Field(default=500)
+
+    # Tavily search depth (default "basic")
+    TAVILY_SEARCH_DEPTH: str = Field(default="basic")
+
+    # ------------------------------------------------------------------
     # Search / scraping (optional integrations)
     # ------------------------------------------------------------------
     APIFY_TOKEN: Optional[SecretStr] = Field(default=None)
