@@ -89,7 +89,6 @@ LLM_FALLBACK_MODEL=openai/gpt-oss-20b
 
 # Yahoo Finance (Scout)
 # Scout uses yfinance (free tier) — no API key required.
-# No YF_API_KEY or TAVILY_API_KEY is needed for Scout.
 
 # Supabase
 SUPABASE_URL=https://your-project.supabase.co

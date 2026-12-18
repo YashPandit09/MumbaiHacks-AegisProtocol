@@ -11,7 +11,7 @@ import os
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, Response
-from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.cors import CORSMiddleware as StarletteCORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from backend.main import app as backend_app
 
@@ -24,6 +24,23 @@ def _get_allowed_origins() -> list[str]:
     return [o.strip() for o in raw.split(",") if o.strip()]
 
 
+def _validate_cors_production() -> None:
+    """Refuse to start in production if ALLOWED_ORIGINS contains '*'.
+
+    Starlette's CORSMiddleware does not validate origins at startup, so this
+    check provides the production wildcard refusal that the built-in cannot.
+    """
+    if os.environ.get("ENVIRONMENT", "development") == "production":
+        if "*" in _get_allowed_origins():
+            raise RuntimeError(
+                "CORS allow_origins contains '*' in production — refuse to start. "
+                "Set ALLOWED_ORIGINS to specific origins."
+            )
+
+
+# Kept for backward compatibility with the CORS test suite, which imports
+# this class and calls __init__ directly to verify the production wildcard
+# refusal. It is NOT used as middleware — StarletteCORSMiddleware is used instead.
 class RestrictiveCORSMiddleware:
     """ASGI middleware that applies restrictive CORS based on ALLOWED_ORIGINS env var.
 
@@ -76,11 +93,9 @@ class RestrictiveCORSMiddleware:
                 await response(scope, receive, send)
                 return
             else:
-                # Still call the app for non-OPTIONS or disallowed origins
                 await self.app(scope, receive, send)
                 return
 
-        # For regular requests, capture response and add ACAO header if origin allowed
         async def send_wrapper(message):
             if message["type"] == "http.response.start" and origin and origin in self.allowed_origins:
                 headers = dict(message.get("headers", []))
@@ -133,8 +148,21 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(lifespan=lifespan)
 
-# Add restrictive CORS middleware (reads ALLOWED_ORIGINS from env)
-app.add_middleware(RestrictiveCORSMiddleware)
+# Validate production CORS configuration before adding middleware.
+# Starlette's CORSMiddleware does not refuse '*' in production, so we check here.
+_validate_cors_production()
+
+# Add Starlette's built-in CORSMiddleware (same effective config as the
+# previous custom RestrictiveCORSMiddleware, minus the per-request env re-read;
+# tests reload the module so env changes are picked up on each TestClient).
+app.add_middleware(
+    StarletteCORSMiddleware,
+    allow_origins=_get_allowed_origins(),
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization", "X-Request-ID"],
+    max_age=600,
+)
 
 # Mount backend JSON API at /api
 app.mount("/api", backend_app)

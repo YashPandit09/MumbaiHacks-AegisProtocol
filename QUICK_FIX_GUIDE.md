@@ -66,8 +66,7 @@ Since market is closed, use **Force Crash Test Mode**:
 ### Fix 3: Scout uses yfinance (no API key needed)
 
 Scout uses **yfinance** (Yahoo Finance free tier), which requires **no API key**.
-There is no `YF_API_KEY` or `TAVILY_API_KEY` for Scout — remove any such variable
-from `.env` if present.
+There is no API key variable for Scout — remove any such variable from `.env` if present.
 
 1. **Test Scout during market hours (9:15 AM - 3:30 PM IST):**
    ```bash

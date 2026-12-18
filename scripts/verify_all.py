@@ -607,19 +607,18 @@ def section_4_llm_search(live: bool = False) -> None:
         record(sec, "4.2 LLM client behavior tests", "FAIL", f"Exception: {e}")
 
     try:
-        routers_dir = REPO_ROOT / "backend" / "routers"
-        reasoning_leaks = []
-        for rf in routers_dir.glob("*.py"):
-            text = rf.read_text(errors="ignore")
-            if "reasoning_content" in text or "reasoning" in text.lower():
-                if "return" in text and ("reasoning" in text.lower()):
-                    reasoning_leaks.append(str(rf))
-        if reasoning_leaks:
-            record(sec, "4.2 Chain-of-thought not leaked", "WARN", f"Files referencing reasoning in returns: {', '.join(reasoning_leaks[:3])}", "Review if reasoning content is returned to API clients")
+        import pytest
+        cot_test_path = REPO_ROOT / "tests" / "test_cot_leak.py"
+        if not cot_test_path.exists():
+            record(sec, "4.2 Chain-of-thought canary test", "FAIL", "tests/test_cot_leak.py does not exist", "Create the cot_leak canary test")
         else:
-            record(sec, "4.2 Chain-of-thought not leaked", "PASS", "No reasoning content returned to API clients")
+            pytest_code = pytest.main([str(cot_test_path), "-q"])
+            if pytest_code == 0:
+                record(sec, "4.2 Chain-of-thought canary test", "PASS", "cot_leak canary test passes - no reasoning leaks into API responses or logs")
+            else:
+                record(sec, "4.2 Chain-of-thought canary test", "FAIL", f"cot_leak canary test failed with exit code {pytest_code}", "Fix chain-of-thought leakage")
     except Exception as e:
-        record(sec, "4.2 Chain-of-thought check", "WARN", f"Could not scan: {e}")
+        record(sec, "4.2 Chain-of-thought check", "WARN", f"Could not run cot_leak test: {e}")
 
     try:
         pipeline_text = (REPO_ROOT / "backend" / "services" / "claim_pipeline.py").read_text(errors="ignore")
@@ -918,7 +917,24 @@ def section_6_security(live: bool = False) -> None:
         docs_resp = TestClient(root_app).get("/api/docs")
         docs_exposed = docs_resp.status_code == 200
 
-        record(sec, "6.2 CORS config", "WARN", f"CORS allow_origins='*' (permissive - should restrict in production)")
+        # Effective CORS check: send a request with a hostile Origin header.
+        # PASS if no ACAO header (restrictive), FAIL if wildcard or echoed origin.
+        try:
+            hostile_resp = TestClient(root_app).get(
+                "/api/healthz", headers={"Origin": "http://evil.example"}
+            )
+            hostile_acao = hostile_resp.headers.get("access-control-allow-origin")
+            if hostile_acao is None:
+                record(sec, "6.2 CORS config", "PASS", "Hostile origin gets no ACAO header (restrictive)")
+            elif hostile_acao == "*":
+                record(sec, "6.2 CORS config", "FAIL", "CORS echoes wildcard for hostile origin", "Restrict ALLOWED_ORIGINS")
+            elif hostile_acao == "http://evil.example":
+                record(sec, "6.2 CORS config", "FAIL", "CORS echoes hostile origin back", "Restrict ALLOWED_ORIGINS")
+            else:
+                record(sec, "6.2 CORS config", "WARN", f"Unexpected ACAO for hostile origin: {hostile_acao}", "Review CORS config")
+        except Exception as e:
+            record(sec, "6.2 CORS config", "WARN", f"Could not perform effective CORS check: {e}")
+
         record(sec, "6.2 Rate limiting", "WARN", "No rate limiting middleware detected")
         record(sec, "6.2 Request size limits", "WARN", "No request size limits configured")
         record(sec, "6.2 /api/docs exposed", "INFO", f"/api/docs returns {docs_resp.status_code} (exposed)")
