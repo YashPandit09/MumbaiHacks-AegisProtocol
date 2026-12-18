@@ -10,7 +10,7 @@ import re
 import pytest
 
 # The inline handler regex from verify_all.py Section 6.4
-INLINE_HANDLER_RE = re.compile(r"\son[a-z]+=["\']")
+INLINE_HANDLER_RE = re.compile(r'\son[a-z]+=["\']')
 
 
 def test_inline_handler_regex_matches_real_handlers():

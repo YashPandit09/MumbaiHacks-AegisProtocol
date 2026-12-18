@@ -135,7 +135,7 @@ class SearchProvider:
 
 
 class TavilySearchProvider(SearchProvider):
-    """Tavily Search API provider (reads API key from settings only)."""
+    """Tavily Search API provider (reads API key and params from settings)."""
 
     name = "tavily"
 
@@ -144,20 +144,29 @@ class TavilySearchProvider(SearchProvider):
         self.timeout = timeout
 
     async def search(
-        self, query: str, max_results: Optional[int] = None
+        self,
+        query: str,
+        max_results: Optional[int] = None,
+        topic: str = "general",
+        include_domains: Optional[List[str]] = None,
     ) -> List[SearchResult]:
         settings = get_settings()
         limit = max_results if max_results is not None else settings.SEARCH_MAX_RESULTS
+        search_depth = getattr(settings, "TAVILY_SEARCH_DEPTH", "basic")
         try:
             async with httpx.AsyncClient(timeout=self.timeout) as client:
+                payload: dict = {
+                    "api_key": self.api_key,
+                    "query": query,
+                    "max_results": limit,
+                    "search_depth": search_depth,
+                    "topic": topic,
+                }
+                if include_domains:
+                    payload["include_domains"] = include_domains
                 resp = await client.post(
                     "https://api.tavily.com/search",
-                    json={
-                        "api_key": self.api_key,
-                        "query": query,
-                        "max_results": limit,
-                        "search_depth": "basic",
-                    },
+                    json=payload,
                 )
                 resp.raise_for_status()
                 data = resp.json()
