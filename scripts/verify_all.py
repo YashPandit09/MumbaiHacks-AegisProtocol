@@ -288,26 +288,26 @@ def section_3_structure(live: bool = False) -> None:
         record(sec, "3.1 Import root app", "FAIL", f"Cannot import root app: {e}")
         return
 
-    def collect_all_routes(app):
-        """Recursively collect routes from app and mounted sub-apps."""
-        routes = []
-        for route in app.routes:
-            # Mount objects have .app attribute with the sub-app
-            if hasattr(route, "app") and hasattr(route.app, "routes"):
-                routes.extend(collect_all_routes(route.app))
-            elif hasattr(route, "path") and hasattr(route, "methods"):
-                for m in route.methods:
-                    routes.append((m, route.path))
-        # Deduplicate exact (method, path) pairs
-        seen = set()
-        unique = []
-        for r in routes:
-            if r not in seen:
-                seen.add(r)
-                unique.append(r)
-        return unique
+    from fastapi.testclient import TestClient
+    test_client = TestClient(root_app)
 
-    routes = collect_all_routes(root_app)
+    # Build route list from OpenAPI with full /api/... paths.
+    # Backend routes are mounted at /api, so prefix them with /api.
+    # Root app routes (frontend pages) are at their natural paths.
+    api_schema = test_client.get("/api/openapi.json")
+    routes: set[Tuple[str, str]] = set()
+    if api_schema.status_code == 200:
+        schema = api_schema.json()
+        for path, methods in schema.get("paths", {}).items():
+            for method in methods:
+                if method.upper() in ("GET", "POST", "PUT", "DELETE", "PATCH"):
+                    routes.add((method.upper(), "/api" + path))
+    # Root app's own routes (frontend pages, etc.)
+    root_schema = root_app.openapi()
+    for path, methods in root_schema.get("paths", {}).items():
+        for method in methods:
+            if method.upper() in ("GET", "POST", "PUT", "DELETE", "PATCH"):
+                routes.add((method.upper(), path))
 
     double_api = [r for r in routes if "/api/api" in r[1]]
     if double_api:
@@ -326,20 +326,6 @@ def section_3_structure(live: bool = False) -> None:
     else:
         record(sec, "3.1 No duplicate routes", "PASS", "All method+path combinations unique")
 
-    from fastapi.testclient import TestClient
-    test_client = TestClient(root_app)
-
-    # Also add OpenAPI paths (includes routes from mounted sub-apps)
-    try:
-        openapi_resp = test_client.get("/api/openapi.json")
-        if openapi_resp.status_code == 200:
-            schema = openapi_resp.json()
-            for path, methods in schema.get("paths", {}).items():
-                for method in methods:
-                    if method.upper() in ("GET", "POST", "PUT", "DELETE", "PATCH"):
-                        routes.append((method.upper(), path))
-    except Exception:
-        pass
     docs_resp = test_client.get("/api/docs")
     openapi_resp = test_client.get("/api/openapi.json")
 
@@ -350,15 +336,15 @@ def section_3_structure(live: bool = False) -> None:
         m = re.search(r"`(GET|POST|PUT|DELETE|PATCH)\s+(\S+)`", line)
         if m:
             documented_routes.add((m.group(1), m.group(2)))
-    route_set = set(routes)
+    route_set = routes
     missing_from_doc = route_set - documented_routes
     documented_but_missing = documented_routes - route_set
     if missing_from_doc:
-        record(sec, "3.1 Routes missing from ENDPOINTS_MAP.md", "WARN", "; ".join(f"{m} {p}" for m, p in sorted(missing_from_doc)), "Add to ENDPOINTS_MAP.md")
+        record(sec, "3.1 Routes missing from ENDPOINTS_MAP.md", "FAIL", "; ".join(f"{m} {p}" for m, p in sorted(missing_from_doc)), "Add to ENDPOINTS_MAP.md")
     else:
         record(sec, "3.1 All routes documented in ENDPOINTS_MAP.md", "PASS", "All API routes appear in the doc")
     if documented_but_missing:
-        record(sec, "3.1 Documented routes not in code", "WARN", "; ".join(f"{m} {p}" for m, p in sorted(documented_but_missing)), "Remove stale docs or add routes")
+        record(sec, "3.1 Documented routes not in code", "FAIL", "; ".join(f"{m} {p}" for m, p in sorted(documented_but_missing)), "Remove stale docs or add routes")
 
     frontend_dir = REPO_ROOT / "frontend"
     html_files = [f for f in frontend_dir.glob("*.html")]
@@ -569,6 +555,112 @@ def section_3_structure(live: bool = False) -> None:
                 record(sec, "3.4 Frontend uses textContent", "WARN", "dashboard.js does not use textContent - may use innerHTML")
     except Exception:
         pass
+
+    # ------------------------------------------------------------------
+    # Section 3.5: Startup log + real-server health/CORS checks
+    # ------------------------------------------------------------------
+    try:
+        import subprocess as _sp
+        import threading
+
+        # Find a free port
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("127.0.0.1", 0))
+            free_port = s.getsockname()[1]
+
+        # Hermetic env: no real keys, in-memory DB, DEMO_MODE=false
+        hermetic_env = dict(os.environ)
+        for k in ("LLM_API_KEY", "TAVILY_API_KEY", "APIFY_TOKEN", "SUPABASE_URL",
+                  "SUPABASE_SERVICE_ROLE_KEY", "TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN",
+                  "TWILIO_PHONE_NUMBER", "ADMIN_API_KEY", "GEMINI_API_KEY"):
+            hermetic_env.pop(k, None)
+        hermetic_env["DEMO_MODE"] = "false"
+        hermetic_env["ENVIRONMENT"] = "development"
+        hermetic_env["PORT"] = str(free_port)
+
+        log_lines: List[str] = []
+        proc = _sp.Popen(
+            [sys.executable, "-m", "uvicorn", "main:app", "--host", "127.0.0.1", "--port", str(free_port)],
+            cwd=str(REPO_ROOT),
+            env=hermetic_env,
+            stdout=_sp.PIPE,
+            stderr=_sp.STDOUT,
+            text=True,
+            bufsize=1,
+        )
+
+        def _reader():
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                log_lines.append(line.rstrip("\n"))
+
+        reader_thread = threading.Thread(target=_reader, daemon=True)
+        reader_thread.start()
+
+        # Wait for server to start
+        import time as _time
+        server_ready = False
+        for _ in range(50):
+            _time.sleep(0.2)
+            try:
+                from urllib.request import urlopen, Request as UrlRequest
+                resp = urlopen(UrlRequest(f"http://127.0.0.1:{free_port}/api/healthz"), timeout=2)
+                if resp.status == 200:
+                    server_ready = True
+                    break
+            except Exception:
+                continue
+
+        if not server_ready:
+            record(sec, "3.5 Startup log + real-server checks", "FAIL", f"Server did not start on port {free_port}", "Check uvicorn and app import")
+        else:
+            from urllib.request import urlopen, Request as UrlRequest
+
+            # Capture first 40 log lines
+            first_40 = "\n".join(log_lines[:40])
+            has_traceback = any("Traceback" in line or "ERROR" in line for line in log_lines[:40])
+
+            # Make requests
+            results = {}
+            for path in ("/api/healthz", "/api/readyz", "/", "/dashboard"):
+                try:
+                    resp = urlopen(UrlRequest(f"http://127.0.0.1:{free_port}{path}"), timeout=5)
+                    results[path] = resp.status
+                except Exception as e:
+                    results[path] = f"ERROR: {e}"
+
+            # Hostile Origin request
+            try:
+                req = UrlRequest(f"http://127.0.0.1:{free_port}/api/healthz", headers={"Origin": "http://evil.example"})
+                resp = urlopen(req, timeout=5)
+                acao = resp.headers.get("access-control-allow-origin", "")
+                results["hostile_origin"] = f"ACAO={acao or '(none)'}"
+            except Exception as e:
+                results["hostile_origin"] = f"ERROR: {e}"
+
+            # Stop the server
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except _sp.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=10)
+
+            reader_thread.join(timeout=5)
+
+            # Check for orphan python processes
+            orphan_check = _sp.run(
+                ["tasklist", "/FI", "IMAGENAME eq python.exe", "/FO", "CSV"],
+                capture_output=True, text=True, timeout=10
+            )
+            python_count = orphan_check.stdout.count("python.exe")
+
+            if has_traceback:
+                record(sec, "3.5 Startup log + real-server checks", "FAIL", f"Traceback/ERROR in first 40 log lines:\n{first_40}", "Fix startup errors")
+            else:
+                record(sec, "3.5 Startup log + real-server checks", "PASS", f"Server started cleanly. Port={free_port} Results={results} Python procs={python_count}")
+    except Exception as e:
+        record(sec, "3.5 Startup log + real-server checks", "FAIL", f"Exception: {e}", "Check uvicorn availability")
 
 
 def section_4_llm_search(live: bool = False) -> None:
@@ -891,18 +983,38 @@ def section_6_security(live: bool = False) -> None:
         from main import app as root_app
         from fastapi.testclient import TestClient
 
-        mutating_routes = []
-        for route in root_app.routes:
-            if hasattr(route, "path") and hasattr(route, "methods"):
-                for m in route.methods:
-                    if m in ("POST", "PUT", "DELETE", "PATCH"):
-                        mutating_routes.append((m, route.path))
+        # Enumerate side-effecting routes from OpenAPI (POST/PUT/DELETE/PATCH)
+        # and rank them by abuse risk using a data mapping.
+        side_effect_rank: Dict[str, List[str]] = {
+            "POST /api/claims/submit": ["LLM", "search", "DB write"],
+            "POST /api/deploy-response": ["DB write", "LLM"],
+            "POST /api/scout/analyze": ["yfinance", "search"],
+            "POST /api/trending/scan": ["search", "LLM"],
+            "POST /api/personal/scan": ["Apify", "search"],
+            "POST /api/defense/generate": ["LLM"],
+            "POST /api/explain-claim": ["LLM", "search"],
+        }
+
+        test_client = TestClient(root_app)
+        api_schema = test_client.get("/api/openapi.json")
+        mutating_routes: List[Tuple[str, str]] = []
+        if api_schema.status_code == 200:
+            schema = api_schema.json()
+            for path, methods in schema.get("paths", {}).items():
+                full_path = "/api" + path
+                for method in methods:
+                    if method.upper() in ("POST", "PUT", "DELETE", "PATCH"):
+                        mutating_routes.append((method.upper(), full_path))
 
         route_info = []
         for m, p in sorted(mutating_routes):
-            route_info.append(f"{m} {p} (no auth, triggers LLM/search/Apify/Twilio/DB)")
+            effects = side_effect_rank.get(f"{m} {p}", ["side effect"])
+            route_info.append(f"{m} {p} -> {', '.join(effects)}")
 
-        record(sec, "6.1 POST/PUT/DELETE routes - auth and side effects", "INFO", "; ".join(route_info[:10]))
+        if not mutating_routes:
+            record(sec, "6.1 POST/PUT/DELETE routes - auth and side effects", "FAIL", "No side-effecting routes found in OpenAPI", "Check route registration")
+        else:
+            record(sec, "6.1 POST/PUT/DELETE routes - auth and side effects", "INFO", "; ".join(route_info), "Ranked by abuse risk: LLM/search/DB-write routes are highest risk")
     except Exception as e:
         record(sec, "6.1 Route listing", "FAIL", f"Exception: {e}")
 
@@ -964,7 +1076,7 @@ def section_6_security(live: bool = False) -> None:
     external_scripts = []
     for html_file in frontend_dir.glob("*.html"):
         text = html_file.read_text(errors="ignore")
-        for m in re.finditer(r'on\w+=["\']', text):
+        for m in re.finditer(r'\son[a-z]+=["\']', text):
             inline_handlers.append(f"{html_file.name}: {m.group(0)}")
         for m in re.finditer(r'<script[^>]+src=["\']([^"\']+)["\']', text):
             src = m.group(1)

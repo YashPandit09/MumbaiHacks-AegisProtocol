@@ -21,7 +21,7 @@
 - `GET /personal-watch-agent` → Personal Watch Agent (Coming Soon / Placeholder)
 
 ### Static Assets
-- `GET /static/*` → All frontend files (CSS, JS, images)
+- [StaticFiles mount at /static — not an OpenAPI route]
 
 ---
 
