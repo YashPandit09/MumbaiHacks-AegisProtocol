@@ -1,12 +1,25 @@
 """Shared prompt-safety helpers for all LLM prompts.
 
 Provides a single `wrap_untrusted()` function that every LLM prompt builder
-must use when embedding untrusted data (claim text, source snippets, model
-output, user input) into a prompt. This prevents prompt-injection via
-delimiter tags (<claim>, <source>, etc.) and control characters.
+must use when embedding untrusted data into a prompt. This prevents
+prompt-injection via delimiter tags (<claim>, <source>, etc.) and control
+characters.
 
-All untrusted inputs must be wrapped via `wrap_untrusted()` before being
-interpolated into an LLM prompt.
+Untrusted input registry (each must be wrapped via wrap_untrusted() or
+sanitize_untrusted_text() before interpolation into an LLM prompt):
+
+| Input           | Wrapper / Sanitizer     | Tag / Use                                      |
+|-----------------|-------------------------|------------------------------------------------|
+| claim text      | wrap_claim() / wrap_untrusted("claim", ...) | <claim>...</claim> in judge/query/explain prompts |
+| source title    | sanitize_untrusted_text()      | title: ... inside <source id="N"> block         |
+| source url      | sanitize_untrusted_text()      | url: ... inside <source id="N"> block           |
+| source domain   | sanitize_untrusted_text()      | domain: ... inside <source id="N"> block        |
+| source snippet  | sanitize_untrusted_text()      | snippet: ... inside <source id="N"> block       |
+| **sources**     | sanitize_untrusted_text() (each field) | <source id="N">...</source> blocks in judge prompt |
+| model output    | (validated via Pydantic schema) | Never interpolated raw into a prompt            |
+
+All untrusted inputs must be wrapped via `wrap_untrusted()` or
+`sanitize_untrusted_text()` before being interpolated into an LLM prompt.
 """
 
 from __future__ import annotations
