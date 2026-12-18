@@ -129,43 +129,96 @@ class LLMValidationFailed(LLMError):
 # Shared rate-limit cooldown and schema-downgrade cache (process-wide)
 # ---------------------------------------------------------------------------
 
-_cooldown_until: float = 0.0  # monotonic timestamp; 0 = no cooldown
-_downgrade_cache: dict[tuple[str, str], bool] = {}  # (model, schema_name) -> downgraded
-_semaphore: Optional[asyncio.Semaphore] = None
+class _LLMState:
+    """Mutable LLM client state.
+
+    The cooldown and schema-downgrade cache are process-wide. The concurrency
+    semaphore is bound to the running event loop (an ``asyncio.Semaphore`` is
+    tied to the loop that created it), so semaphores are created lazily per
+    loop and keyed by loop id.
+    """
+
+    def __init__(self) -> None:
+        self.cooldown_until: float = 0.0
+        self.downgrade_cache: dict[tuple[str, str], bool] = {}
+        self._semaphores: dict[int, asyncio.Semaphore] = {}
+
+    def _semaphore_for_loop(self) -> asyncio.Semaphore:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        key = id(loop) if loop is not None else 0
+        sem = self._semaphores.get(key)
+        if sem is None:
+            settings = get_settings()
+            sem = asyncio.Semaphore(settings.LLM_MAX_CONCURRENCY)
+            self._semaphores[key] = sem
+        return sem
+
+    def set_cooldown(self, retry_after: Optional[float]) -> None:
+        """Set a cooldown timestamp so concurrent callers wait instead of stampeding."""
+        if retry_after is not None:
+            self.cooldown_until = time.monotonic() + min(retry_after, 60.0)
+        else:
+            self.cooldown_until = time.monotonic() + 5.0
+
+    def cooldown_remaining(self) -> float:
+        """Return seconds remaining in the cooldown, or 0 if none."""
+        return max(0.0, self.cooldown_until - time.monotonic())
+
+    def is_downgraded(self, model: str, schema_name: str) -> bool:
+        """Check if (model, schema_name) has been cached as schema-downgraded."""
+        return self.downgrade_cache.get((model, schema_name), False)
+
+    def mark_downgraded(self, model: str, schema_name: str) -> None:
+        """Cache that (model, schema_name) requires json_object instead of json_schema."""
+        self.downgrade_cache[(model, schema_name)] = True
+
+    def reset(self) -> None:
+        """Clear all mutable state."""
+        self.cooldown_until = 0.0
+        self.downgrade_cache.clear()
+        self._semaphores.clear()
+
+
+# Single shared state instance.
+_state = _LLMState()
+
+
+def reset_llm_state() -> None:
+    """Reset all mutable LLM client state (cooldown, downgrade cache, semaphores).
+
+    Tests call this between runs so state from one test (e.g. a 429 cooldown or
+    a cached schema downgrade) cannot leak into another test or into a verify_all
+    subprocess.
+    """
+    _state.reset()
 
 
 def _get_semaphore() -> asyncio.Semaphore:
-    """Return (or create) the shared concurrency semaphore."""
-    global _semaphore
-    if _semaphore is None:
-        settings = get_settings()
-        _semaphore = asyncio.Semaphore(settings.LLM_MAX_CONCURRENCY)
-    return _semaphore
+    """Return (or create) the concurrency semaphore for the running loop."""
+    return _state._semaphore_for_loop()
 
 
 def _set_cooldown(retry_after: Optional[float]) -> None:
     """Set a shared cooldown timestamp so concurrent callers wait instead of stampeding."""
-    global _cooldown_until
-    if retry_after is not None:
-        _cooldown_until = time.monotonic() + min(retry_after, 60.0)
-    else:
-        # Default cooldown: brief backoff
-        _cooldown_until = time.monotonic() + 5.0
+    _state.set_cooldown(retry_after)
 
 
 def _get_cooldown_remaining() -> float:
     """Return seconds remaining in the shared cooldown, or 0 if none."""
-    return max(0.0, _cooldown_until - time.monotonic())
+    return _state.cooldown_remaining()
 
 
 def _is_downgraded(model: str, schema_name: str) -> bool:
     """Check if (model, schema_name) has been cached as schema-downgraded."""
-    return _downgrade_cache.get((model, schema_name), False)
+    return _state.is_downgraded(model, schema_name)
 
 
 def _mark_downgraded(model: str, schema_name: str) -> None:
     """Cache that (model, schema_name) requires json_object instead of json_schema."""
-    _downgrade_cache[(model, schema_name)] = True
+    _state.mark_downgraded(model, schema_name)
 
 
 def to_strict_json_schema(schema: Type[BaseModel]) -> Dict[str, Any]:

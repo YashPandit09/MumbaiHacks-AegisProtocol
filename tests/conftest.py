@@ -210,3 +210,21 @@ def fake_search_factory():
         )
 
     return _make
+
+
+# ---------------------------------------------------------------------------
+# LLM client state isolation
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _reset_llm_state():
+    """Reset mutable LLM client state after every test.
+
+    Prevents a 429 cooldown or cached schema downgrade set by one test from
+    leaking into another test.
+    """
+    yield
+    from backend.services.llm_client import reset_llm_state
+
+    reset_llm_state()

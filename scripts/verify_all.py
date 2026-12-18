@@ -111,6 +111,17 @@ def run_cmd(cmd: List[str], capture: bool = True, timeout: int = 120) -> Dict[st
         return {"returncode": -1, "stdout": "", "stderr": str(e)}
 
 
+def run_pytest_subprocess(args: List[str], timeout: int = 300) -> Dict[str, Any]:
+    """Run pytest in a subprocess so module-level LLM client state (cooldown,
+    semaphore, downgrade cache) cannot leak between verify_all sections or into
+    the calling process.
+
+    Returns a dict like run_cmd with returncode/stdout/stderr.
+    """
+    cmd = [sys.executable, "-m", "pytest"] + args
+    return run_cmd(cmd, capture=True, timeout=timeout)
+
+
 def run_grep(pattern: str, exclude: Optional[List[str]] = None) -> Dict[str, Any]:
     exclude_args = []
     for ex in (exclude or []):
@@ -257,9 +268,8 @@ def section_1_repo_env(live: bool = False) -> None:
 
 def section_2_tests(live: bool = False) -> None:
     sec = "2"
-    import pytest
 
-    pytest_code = pytest.main(["-q", "-W", "default"])
+    pytest_code = run_pytest_subprocess(["-q", "-W", "default"])["returncode"]
     record(sec, "2.1 pytest -q -W default", "PASS" if pytest_code == 0 else "FAIL", f"exit code {pytest_code}" if pytest_code != 0 else "all tests passed")
 
     smoke = run_cmd([sys.executable, "scripts/smoke_routes.py"], capture=True, timeout=300)
@@ -366,99 +376,29 @@ def section_3_structure(live: bool = False) -> None:
     else:
         record(sec, "3.2 All frontend pages return 200", "FAIL", "; ".join(broken_assets))
 
-    api_routes_set = set(routes)
+    # Use the shared frontend URL parser so tests and verify_all resolve
+    # fetch() calls identically.
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+    from frontend_urls import collect_frontend_fetch_calls  # noqa: E402
+
+    frontend_fetch_calls = collect_frontend_fetch_calls()
     frontend_fetch_issues = []
-    for html_file in frontend_dir.glob("*.html"):
-        text = html_file.read_text(errors="ignore")
-        # Extract fetch calls from this HTML file
-        for m in re.finditer(r"fetch\s*\(", text):
-            start = m.end()
-            depth = 1
-            i = start
-            while i < len(text) and depth > 0:
-                if text[i] == "(":
-                    depth += 1
-                elif text[i] == ")":
-                    depth -= 1
-                i += 1
-            if depth != 0:
+    for call in frontend_fetch_calls:
+        method = call["method"]
+        url = call["url"]
+        # Routes in this script carry the /api mount prefix (e.g. /api/claims).
+        # Frontend URLs resolved by the shared helper keep /api, so compare directly.
+        url_segs = _route_matches_segments(url)
+        matched = False
+        for rm, rp in routes:
+            if rm != method:
                 continue
-            call_text = text[start:i - 1]
-            # Extract URL
-            url_match = re.match(r"\s*(?:`([^`]*)`|\"([^\"]*)\"|'([^']*)')", call_text)
-            if not url_match:
-                continue
-            url_template = url_match.group(1) or url_match.group(2) or url_match.group(3)
-            url = _resolve_url_template(url_template)
-            if not url.startswith("/"):
-                url = "/" + url
-            # Strip /api mount prefix to match route paths from sub-apps
-            if url.startswith("/api/"):
-                url = url[len("/api"):]
-            # Extract method
-            rest = call_text[url_match.end():].strip()
-            method = "GET"
-            if rest.startswith(","):
-                opts = rest[1:].strip()
-                m_method = re.search(r"method\s*:\s*['\"]([^'\"]+)['\"]", opts)
-                if m_method:
-                    method = m_method.group(1).upper()
-            # Check against routes
-            url_segs = _route_matches_segments(url)
-            matched = False
-            for rm, rp in routes:
-                if rm != method:
-                    continue
-                rp_segs = _route_matches_segments(rp)
-                if url_segs == rp_segs:
-                    matched = True
-                    break
-            if not matched:
-                frontend_fetch_issues.append(f"{html_file.name}: {method} {url}")
-    dashboard_js = frontend_dir / "dashboard.js"
-    if dashboard_js.exists():
-        text = dashboard_js.read_text(errors="ignore")
-        for m in re.finditer(r"fetch\s*\(", text):
-            start = m.end()
-            depth = 1
-            i = start
-            while i < len(text) and depth > 0:
-                if text[i] == "(":
-                    depth += 1
-                elif text[i] == ")":
-                    depth -= 1
-                i += 1
-            if depth != 0:
-                continue
-            call_text = text[start:i - 1]
-            url_match = re.match(r"\s*(?:`([^`]*)`|\"([^\"]*)\"|'([^']*)')", call_text)
-            if not url_match:
-                continue
-            url_template = url_match.group(1) or url_match.group(2) or url_match.group(3)
-            url = _resolve_url_template(url_template)
-            if not url.startswith("/"):
-                url = "/" + url
-            # Strip /api mount prefix to match route paths from sub-apps
-            if url.startswith("/api/"):
-                url = url[len("/api"):]
-            rest = call_text[url_match.end():].strip()
-            method = "GET"
-            if rest.startswith(","):
-                opts = rest[1:].strip()
-                m_method = re.search(r"method\s*:\s*['\"]([^'\"]+)['\"]", opts)
-                if m_method:
-                    method = m_method.group(1).upper()
-            url_segs = _route_matches_segments(url)
-            matched = False
-            for rm, rp in routes:
-                if rm != method:
-                    continue
-                rp_segs = _route_matches_segments(rp)
-                if url_segs == rp_segs:
-                    matched = True
-                    break
-            if not matched:
-                frontend_fetch_issues.append(f"dashboard.js: {method} {url}")
+            rp_segs = _route_matches_segments(rp)
+            if url_segs == rp_segs:
+                matched = True
+                break
+        if not matched:
+            frontend_fetch_issues.append(f"{call['file']}:{call['line']} — {method} {url}")
     if frontend_fetch_issues:
         record(sec, "3.2 Frontend fetch URLs match API routes", "FAIL", "; ".join(frontend_fetch_issues[:10]), "Fix frontend URLs to match API routes")
     else:
@@ -689,8 +629,7 @@ def section_4_llm_search(live: bool = False) -> None:
         record(sec, "4.1 Effective settings defaults", "FAIL", f"Exception: {e}")
 
     try:
-        import pytest
-        pytest_code = pytest.main(["tests/test_llm_client.py", "-q"])
+        pytest_code = run_pytest_subprocess(["tests/test_llm_client.py", "-q"])["returncode"]
         if pytest_code == 0:
             record(sec, "4.2 LLM client behavior tests", "PASS", "All LLM client tests pass")
         else:
@@ -704,7 +643,7 @@ def section_4_llm_search(live: bool = False) -> None:
         if not cot_test_path.exists():
             record(sec, "4.2 Chain-of-thought canary test", "FAIL", "tests/test_cot_leak.py does not exist", "Create the cot_leak canary test")
         else:
-            pytest_code = pytest.main([str(cot_test_path), "-q"])
+            pytest_code = run_pytest_subprocess([str(cot_test_path), "-q"])["returncode"]
             if pytest_code == 0:
                 record(sec, "4.2 Chain-of-thought canary test", "PASS", "cot_leak canary test passes - no reasoning leaks into API responses or logs")
             else:
@@ -723,7 +662,7 @@ def section_4_llm_search(live: bool = False) -> None:
 
     try:
         import pytest
-        pytest_code = pytest.main(["tests/test_claim_pipeline.py", "-q"])
+        pytest_code = run_pytest_subprocess(["tests/test_claim_pipeline.py", "-q"])["returncode"]
         if pytest_code == 0:
             record(sec, "4.4 Pipeline invariants (test_claim_pipeline.py)", "PASS", "All pipeline invariant tests pass")
         else:

@@ -3,131 +3,27 @@
 Parses every fetch() call in frontend/*.html and frontend/*.js and verifies
 that the method + path exists in the root FastAPI app's OpenAPI schema, and
 that required body fields are present in the call's JSON body.
+
+Uses the shared URL parser in scripts/frontend_urls.py so the same resolution
+logic is applied by tests and by scripts/verify_all.py.
 """
 
 from __future__ import annotations
 
 import json
-import re
+import sys
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+
+from frontend_urls import collect_frontend_fetch_calls, resolve_url_template  # noqa: E402
+
 FRONTEND_DIR = REPO_ROOT / "frontend"
-
-# Match fetch(url, { method: '...', ... }) patterns where the URL is a
-# string literal or template literal.
-FETCH_RE = re.compile(
-    r'fetch\s*\(\s*(?:`([^`]*)`|"([^"]*)"|\'([^\']*)\')\s*,\s*(\{.*?\})\s*\)',
-    re.DOTALL,
-)
-# Match fetch(url) with no options (defaults to GET).
-FETCH_NO_OPTS_RE = re.compile(
-    r'fetch\s*\(\s*(?:`([^`]*)`|"([^"]*)"|\'([^\']*)\')\s*\)',
-    re.DOTALL,
-)
-
-
-def _resolve_url_template(template: str) -> str:
-    """Resolve template variables in a URL template string to concrete paths."""
-    url = template.strip()
-    # Resolve ${API_BASE} -> /api
-    url = re.sub(r"\$\{\s*API_BASE\s*\}", "/api", url)
-    url = url.replace("window.BACKEND_BASE", "/api")
-    # Resolve encodeURIComponent(...) calls to {param}
-    url = re.sub(r"encodeURIComponent\([^)]+\)", "{param}", url)
-    # Resolve any remaining ${...} template variables to {param}
-    url = re.sub(r"\$\{[^}]+\}", "{param}", url)
-    # Collapse double slashes
-    url = re.sub(r"/{2,}", "/", url)
-    return url
-
-
-def _extract_fetch_calls(text: str) -> list[dict]:
-    """Extract fetch() calls from a string of JS/HTML text."""
-    calls = []
-    # Match fetch(url, { ... }) - multi-line aware
-    for m in re.finditer(r"fetch\s*\(", text):
-        start = m.end()
-        depth = 1
-        i = start
-        while i < len(text) and depth > 0:
-            if text[i] == "(":
-                depth += 1
-            elif text[i] == ")":
-                depth -= 1
-            i += 1
-        if depth != 0:
-            continue
-        call_text = text[start : i - 1]
-
-        # Extract URL (must be a string/template literal)
-        url_match = re.match(
-            r"\s*(?:`([^`]*)`|" + r'"([^"]*)"' + r"|'([^']*)')", call_text
-        )
-        if not url_match:
-            continue
-        url_template = url_match.group(1) or url_match.group(2) or url_match.group(3)
-        url = _resolve_url_template(url_template)
-        rest = call_text[url_match.end() :].strip()
-
-        # Parse method from options if present
-        method = "GET"
-        body_keys = []
-        if rest.startswith(","):
-            opts = rest[1:].strip()
-            m_method = re.search(r"method\s*:\s*['\"]([^'\"]+)['\"]", opts)
-            if m_method:
-                method = m_method.group(1).upper()
-            # Extract body keys from JSON.stringify({...})
-            m_body = re.search(
-                r'JSON\.stringify\(\s*\{([^}]*(?:\{[^}]*\}[^}]*)*)\}', opts
-            )
-            if m_body:
-                body_keys = re.findall(r"['\"]([^'\"]+)['\"]\s*:", m_body.group(1))
-
-        calls.append(
-            {"method": method, "url": url, "body_keys": body_keys}
-        )
-    return calls
-
-
-def collect_frontend_fetch_calls() -> list[dict]:
-    """Scan frontend files and return list of fetch call dicts."""
-    calls = []
-    for f in sorted(FRONTEND_DIR.rglob("*.html")) + sorted(
-        FRONTEND_DIR.rglob("*.js")
-    ):
-        text = f.read_text(errors="ignore")
-        for i, line in enumerate(text.splitlines(), start=1):
-            if "fetch(" not in line:
-                continue
-            lines = text.splitlines()
-            call_lines = []
-            j = i - 1
-            while j < len(lines):
-                call_lines.append(lines[j])
-                combined = "\n".join(call_lines)
-                if combined.count("(") >= combined.count(")") and combined.count(
-                    ")"
-                ) > 0:
-                    break
-                j += 1
-            combined = "\n".join(call_lines)
-            extracted = _extract_fetch_calls(combined)
-            for call in extracted:
-                calls.append(
-                    {
-                        "file": f.name,
-                        "line": i,
-                        "method": call["method"],
-                        "url": call["url"],
-                        "body_keys": call["body_keys"],
-                    }
-                )
-    return calls
 
 
 def get_openapi_routes() -> dict:
@@ -163,6 +59,13 @@ def get_openapi_routes() -> dict:
     return routes
 
 
+def _segment_tuple(url: str) -> tuple:
+    """Normalize a URL path into a segment tuple, replacing path params with {param}."""
+    url = url.split("?", 1)[0].split("#", 1)[0]
+    parts = [p for p in url.split("/") if p]
+    return tuple("{param}" if (p.startswith("{") and p.endswith("}")) else p for p in parts)
+
+
 def test_frontend_fetch_calls_match_openapi():
     """Every frontend fetch() must match an OpenAPI route (method + path)."""
     routes = get_openapi_routes()
@@ -174,31 +77,20 @@ def test_frontend_fetch_calls_match_openapi():
     for call in calls:
         method = call["method"]
         url = call["url"]
-        # Normalize URL: ensure it starts with /
-        if not url.startswith("/"):
-            url = "/" + url
-        # Strip the /api mount prefix for comparison with OpenAPI paths
+        # OpenAPI paths for the mounted backend do NOT include the /api prefix,
+        # so strip it for comparison.
         if url.startswith("/api/"):
             url = url[len("/api") :]
         elif url == "/api":
             url = ""
 
-        # Normalize both frontend URL and OpenAPI paths to segment tuples
-        frontend_segs = [p for p in url.split("/") if p]
-        frontend_segs = tuple(
-            "{param}" if (p.startswith("{") and p.endswith("}")) else p
-            for p in frontend_segs
-        )
+        frontend_segs = _segment_tuple(url)
 
         matched = False
         for (route_method, route_path) in routes:
             if route_method != method:
                 continue
-            route_segs = [p for p in route_path.split("/") if p]
-            route_segs = tuple(
-                "{param}" if (p.startswith("{") and p.endswith("}")) else p
-                for p in route_segs
-            )
+            route_segs = _segment_tuple(route_path)
             if frontend_segs == route_segs:
                 matched = True
                 key = (method, route_path)
@@ -223,3 +115,38 @@ def test_frontend_fetch_calls_match_openapi():
         pytest.fail(
             "Frontend <-> API contract violations:\n" + "\n".join(errors)
         )
+
+
+def test_resolve_url_template_apibase():
+    """${API_BASE} resolves to /api."""
+    assert resolve_url_template("${API_BASE}/dashboard/claims") == "/api/dashboard/claims"
+
+
+def test_resolve_url_template_window_backend_base():
+    """window.BACKEND_BASE resolves to /api."""
+    assert resolve_url_template("window.BACKEND_BASE/dashboard/claims") == "/api/dashboard/claims"
+
+
+def test_resolve_url_template_params():
+    """encodeURIComponent and ${...} become {param}."""
+    assert (
+        resolve_url_template("/api/claims/${claim_id}")
+        == "/api/claims/{param}"
+    )
+    assert (
+        resolve_url_template('/api/claims/${encodeURIComponent(claimId)}')
+        == "/api/claims/{param}"
+    )
+
+
+def test_resolve_url_template_stray_braces():
+    """Malformed braces like {param}} are normalized to {param}."""
+    assert resolve_url_template("/api/claims/{param}}") == "/api/claims/{param}"
+
+
+def test_resolve_url_template_query_string_preserved():
+    """Query strings are preserved."""
+    assert (
+        resolve_url_template("/api/search?q=${q}")
+        == "/api/search?q={param}"
+    )

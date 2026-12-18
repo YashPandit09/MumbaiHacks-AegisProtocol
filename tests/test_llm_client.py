@@ -317,8 +317,7 @@ async def test_b5_concurrency_respects_semaphore(monkeypatch, fake_llm_factory):
             LLM_MAX_RETRIES=0,
         ),
     )
-    # Reset the shared semaphore so it picks up the new setting
-    llm_client._semaphore = None
+    llm_client.reset_llm_state()
 
     # Slow fake: each call holds the semaphore briefly
     async def slow_create(**kwargs):
@@ -369,8 +368,7 @@ async def test_b5_429_sets_cooldown_concurrent_call_waits(
             LLM_MAX_WAIT_SECONDS=30,
         ),
     )
-    llm_client._semaphore = None
-    llm_client._cooldown_until = 0.0  # reset shared cooldown
+    llm_client.reset_llm_state()
 
     call_times: list[float] = []
     call_count = 0
@@ -399,7 +397,7 @@ async def test_b5_429_sets_cooldown_concurrent_call_waits(
     with pytest.raises(llm_client.LLMRateLimited):
         await llm_client.generate_json("check", SampleOut, client=fake)
 
-    assert llm_client._cooldown_until > 0, "Cooldown should be set after 429"
+    assert llm_client._get_cooldown_remaining() > 0, "Cooldown should be set after 429"
 
     # Call 2 should wait for cooldown before attempting
     start = time.monotonic()
@@ -432,7 +430,7 @@ async def test_b5_exceeding_max_wait_raises_429_with_retry_after(
             LLM_MAX_WAIT_SECONDS=0.1,  # very small max wait
         ),
     )
-    llm_client._semaphore = None
+    llm_client.reset_llm_state()
 
     req = httpx.Request("POST", "https://api.groq.com/v1/chat/completions")
     resp = httpx.Response(429, headers={"retry-after": "30.0"}, request=req)
@@ -460,8 +458,7 @@ async def test_b5_downgrade_cached_one_400_across_3_calls(
             LLM_MAX_RETRIES=0,
         ),
     )
-    llm_client._semaphore = None
-    llm_client._downgrade_cache.clear()  # reset cache
+    llm_client.reset_llm_state()
 
     schema_error_count = 0
 
@@ -517,7 +514,7 @@ async def test_b5_json_validate_failed_repair_on_same_model_then_fallback(
             LLM_MAX_RETRIES=0,
         ),
     )
-    llm_client._semaphore = None
+    llm_client.reset_llm_state()
 
     call_models: list[str] = []
 
@@ -571,7 +568,7 @@ async def test_b5_unrelated_400_no_fallback(monkeypatch, fake_llm_factory):
             LLM_MAX_RETRIES=0,
         ),
     )
-    llm_client._semaphore = None
+    llm_client.reset_llm_state()
 
     call_models: list[str] = []
 
@@ -618,4 +615,64 @@ async def test_b5_to_strict_json_schema_on_verdict_model(monkeypatch):
     # Literal enum preserved
     verdict_prop = strict["properties"]["verdict"]
     assert "enum" in verdict_prop or verdict_prop.get("type") == "string"
+
+
+@pytest.mark.asyncio
+async def test_b5_per_loop_semaphore_two_event_loops(monkeypatch, fake_llm_factory):
+    """B4: The semaphore is created lazily per running event loop; using the
+    client in two different loops in sequence does not error."""
+    import threading
+
+    monkeypatch.setattr(
+        llm_client,
+        "get_settings",
+        lambda: Settings(
+            LLM_API_KEY="gsk_testkey1234567890",
+            LLM_MAX_CONCURRENCY=2,
+            LLM_MAX_RETRIES=0,
+        ),
+    )
+    llm_client.reset_llm_state()
+
+    async def success_create(**kwargs):
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(
+                content=json.dumps({"verdict": "True", "score": 0.9})
+            ))],
+            usage=None,
+        )
+
+    fake = fake_llm_factory([])
+    fake.chat.completions.create = success_create
+
+    results: list[str] = []
+    errors: list[str] = []
+
+    async def run_in_loop():
+        try:
+            res = await llm_client.generate_json("check", SampleOut, client=fake)
+            results.append(res.verdict)
+        except Exception as e:  # noqa: BLE001
+            errors.append(str(e))
+
+    # Loop 1: the pytest asyncio loop.
+    await run_in_loop()
+
+    # Loop 2: run in a separate thread with its own brand-new event loop.
+    def thread_runner() -> None:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        try:
+            loop.run_until_complete(run_in_loop())
+        finally:
+            loop.close()
+            asyncio.set_event_loop(None)
+
+    thread = threading.Thread(target=thread_runner)
+    thread.start()
+    thread.join()
+
+    assert not errors, f"Errors across loops: {errors}"
+    assert results == ["True", "True"]
+    llm_client.reset_llm_state()
 
