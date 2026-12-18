@@ -9,8 +9,8 @@ import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, Response
+from fastapi import FastAPI
+from fastapi.responses import FileResponse
 from starlette.middleware.cors import CORSMiddleware as StarletteCORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from backend.main import app as backend_app
@@ -36,74 +36,6 @@ def _validate_cors_production() -> None:
                 "CORS allow_origins contains '*' in production — refuse to start. "
                 "Set ALLOWED_ORIGINS to specific origins."
             )
-
-
-# Kept for backward compatibility with the CORS test suite, which imports
-# this class and calls __init__ directly to verify the production wildcard
-# refusal. It is NOT used as middleware — StarletteCORSMiddleware is used instead.
-class RestrictiveCORSMiddleware:
-    """ASGI middleware that applies restrictive CORS based on ALLOWED_ORIGINS env var.
-
-    - No wildcard allowed.
-    - Credentials not allowed.
-    - Methods limited to GET, POST, OPTIONS.
-    - Headers limited to Content-Type, Authorization, X-Request-ID.
-    - In production (ENVIRONMENT=production), refuses to start if '*' in origins.
-    """
-
-    def __init__(self, app):
-        self.app = app
-        self.allowed_origins = _get_allowed_origins()
-        self.environment = os.environ.get("ENVIRONMENT", "development")
-        if self.environment == "production" and "*" in self.allowed_origins:
-            raise RuntimeError(
-                "CORS allow_origins contains '*' in production — refuse to start. "
-                "Set ALLOWED_ORIGINS to specific origins."
-            )
-
-    async def __call__(self, scope, receive, send):
-        if scope["type"] != "http":
-            await self.app(scope, receive, send)
-            return
-
-        # Read fresh on each request so tests can change env vars between requests
-        self.allowed_origins = _get_allowed_origins()
-        self.environment = os.environ.get("ENVIRONMENT", "development")
-        if self.environment == "production" and "*" in self.allowed_origins:
-            raise RuntimeError(
-                "CORS allow_origins contains '*' in production — refuse to start. "
-                "Set ALLOWED_ORIGINS to specific origins."
-            )
-
-        request = Request(scope)
-        origin = request.headers.get("origin")
-
-        # Handle OPTIONS preflight
-        if request.method == "OPTIONS":
-            if origin and origin in self.allowed_origins:
-                response = Response(
-                    content="",
-                    status_code=200,
-                    headers={
-                        "access-control-allow-origin": origin,
-                        "access-control-allow-methods": "GET, POST, OPTIONS",
-                        "access-control-allow-headers": "Content-Type, Authorization, X-Request-ID",
-                    },
-                )
-                await response(scope, receive, send)
-                return
-            else:
-                await self.app(scope, receive, send)
-                return
-
-        async def send_wrapper(message):
-            if message["type"] == "http.response.start" and origin and origin in self.allowed_origins:
-                headers = dict(message.get("headers", []))
-                headers[b"access-control-allow-origin"] = origin.encode()
-                message["headers"] = list(headers.items())
-            await send(message)
-
-        await self.app(scope, receive, send_wrapper)
 
 
 @asynccontextmanager
@@ -153,7 +85,7 @@ app = FastAPI(lifespan=lifespan)
 _validate_cors_production()
 
 # Add Starlette's built-in CORSMiddleware (same effective config as the
-# previous custom RestrictiveCORSMiddleware, minus the per-request env re-read;
+# previous custom middleware, minus the per-request env re-read;
 # tests reload the module so env changes are picked up on each TestClient).
 app.add_middleware(
     StarletteCORSMiddleware,

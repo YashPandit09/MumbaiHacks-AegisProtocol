@@ -106,7 +106,7 @@ def test_cors_limited_methods():
 
 
 def test_cors_production_refuses_wildcard():
-    """Production with ALLOWED_ORIGINS='*' raises RuntimeError."""
+    """Production with ALLOWED_ORIGINS='*' raises RuntimeError via _validate_cors_production."""
     import os
 
     orig_env = os.environ.get("ENVIRONMENT")
@@ -114,10 +114,10 @@ def test_cors_production_refuses_wildcard():
     os.environ["ENVIRONMENT"] = "production"
     os.environ["ALLOWED_ORIGINS"] = "*"
     try:
-        from main import RestrictiveCORSMiddleware
+        from main import _validate_cors_production
 
         try:
-            RestrictiveCORSMiddleware.__init__(RestrictiveCORSMiddleware, None)
+            _validate_cors_production()
             assert False, "Should have raised RuntimeError for wildcard in production"
         except RuntimeError as e:
             assert "wildcard" in str(e).lower() or "*" in str(e)
