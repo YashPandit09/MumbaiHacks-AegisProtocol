@@ -7,7 +7,6 @@ Detects impersonation, doxxing, and smear campaigns.
 
 import asyncio
 import logging
-import os
 from datetime import timedelta
 from typing import Dict, List, Any, Optional
 from ddgs import DDGS
@@ -27,7 +26,7 @@ logging.getLogger("ddgs").setLevel(logging.WARNING)
 
 def _twitter_actor_id() -> str:
     """Twitter actor id, configurable via APIFY_TWITTER_ACTOR env var."""
-    return os.environ.get("APIFY_TWITTER_ACTOR", "apidojo/tweet-scraper")
+    return get_settings().APIFY_TWITTER_ACTOR
 
 
 class PersonalWatchAgent:

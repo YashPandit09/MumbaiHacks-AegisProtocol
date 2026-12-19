@@ -143,6 +143,7 @@ class Settings(BaseSettings):
     # Search / scraping (optional integrations)
     # ------------------------------------------------------------------
     APIFY_TOKEN: Optional[SecretStr] = Field(default=None)
+    APIFY_TWITTER_ACTOR: str = Field(default="apidojo/tweet-scraper")
 
     # ------------------------------------------------------------------
     # App security

@@ -7,6 +7,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from backend.config import Settings, _is_placeholder, get_settings
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
 
 def test_is_placeholder():
     assert _is_placeholder(None) is True
@@ -282,3 +284,27 @@ def test_new_llm_and_search_defaults_and_fallback_warning(caplog):
             LLM_FALLBACK_MODEL="openai/gpt-oss-120b",
         )
     assert any("equals LLM_MODEL" in r.getMessage() for r in caplog.records)
+
+
+def test_env_example_fields_match_settings():
+    """0D.6: Every field defined in .env.example must have a corresponding field in Settings."""
+    env_example_path = REPO_ROOT / ".env.example"
+    assert env_example_path.exists(), ".env.example must exist"
+
+    # Parse .env.example: lines that are KEY=value pairs (not comments or blanks)
+    defined_keys = set()
+    for line in env_example_path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if "=" in line:
+            key = line.split("=", 1)[0].strip()
+            defined_keys.add(key)
+
+    settings_fields = set(Settings.model_fields.keys())
+
+    missing = defined_keys - settings_fields
+    assert not missing, (
+        f".env.example defines fields not present in Settings: {sorted(missing)}"
+    )
+
