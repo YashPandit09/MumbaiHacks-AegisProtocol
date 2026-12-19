@@ -237,7 +237,12 @@ async def test_json_schema_rejected_downgrades_to_json_object(monkeypatch, fake_
     monkeypatch.setattr(
         llm_client,
         "get_settings",
-        lambda: Settings(LLM_API_KEY="gsk_testkey1234567890", LLM_JSON_MODE="json_schema"),
+        lambda: Settings(
+            LLM_API_KEY="gsk_testkey1234567890",
+            LLM_MODEL="openai/gpt-oss-20b",
+            LLM_JSON_MODE="json_schema",
+            LLM_MAX_RETRIES=0,
+        ),
     )
     fake = fake_llm_factory(
         [
@@ -503,6 +508,7 @@ async def test_b5_downgrade_cached_one_400_across_3_calls(
         "get_settings",
         lambda: Settings(
             LLM_API_KEY="gsk_testkey1234567890",
+            LLM_MODEL="openai/gpt-oss-20b",
             LLM_JSON_MODE="json_schema",
             LLM_MAX_RETRIES=0,
         ),

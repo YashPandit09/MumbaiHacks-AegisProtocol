@@ -241,7 +241,19 @@ def to_strict_json_schema(schema: Type[BaseModel]) -> Dict[str, Any]:
         if isinstance(node, dict):
             out = {}
             for k, v in node.items():
-                if k in ("minimum", "maximum", "default", "format", "pattern"):
+                if k in (
+                    "minimum",
+                    "maximum",
+                    "minLength",
+                    "maxLength",
+                    "minItems",
+                    "maxItems",
+                    "default",
+                    "format",
+                    "pattern",
+                    "examples",
+                    "title",
+                ):
                     continue
                 out[k] = _strip_unsupported(v)
             return out
@@ -294,12 +306,12 @@ def get_effective_json_mode(model: Optional[str]) -> str:
     the configured LLM_JSON_MODE so the runtime downgrade safety net applies.
     """
     settings = get_settings()
+    effective_model = model or settings.LLM_MODEL
     mode = settings.LLM_JSON_MODE
-    if model:
-        capabilities = _load_llm_capabilities()
-        mapped = capabilities.get(model)
-        if mapped in ("json_schema", "json_object"):
-            mode = mapped
+    capabilities = _load_llm_capabilities()
+    mapped = capabilities.get(effective_model)
+    if mapped in ("json_schema", "json_object"):
+        mode = mapped
     return mode
 
 
@@ -330,7 +342,8 @@ def _make_strict_schema(node: Any) -> Any:
         out = {k: _make_strict_schema(v) for k, v in node.items()}
         if out.get("type") == "object" or "properties" in out:
             out.setdefault("additionalProperties", False)
-            if "properties" in out and "required" not in out:
+            # Strict mode requires every property key to be listed in `required`
+            if "properties" in out:
                 out["required"] = list(out["properties"].keys())
         return out
     if isinstance(node, list):
