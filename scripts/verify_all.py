@@ -467,6 +467,7 @@ def section_3_structure(live: bool = False) -> None:
         import main as root_main_module
         config_module.get_settings.cache_clear()
         old_env = os.environ.copy()
+        old_model_config = dict(config_module.Settings.model_config)
         os.environ.clear()
         env_no_llm = dict(old_env)
         env_no_llm.pop("LLM_API_KEY", None)
@@ -495,11 +496,13 @@ def section_3_structure(live: bool = False) -> None:
                 error_results.append((route_path, "FAIL", f"Expected {expected_status} got {resp.status_code}"))
         os.environ.clear()
         os.environ.update(old_env)
+        config_module.Settings.model_config = old_model_config
         config_module.get_settings.cache_clear()
     except Exception as e:
         error_results.append(("setup", "FAIL", f"Exception: {e}"))
         os.environ.clear()
         os.environ.update(old_env)
+        config_module.Settings.model_config = old_model_config
         try:
             config_module.get_settings.cache_clear()
         except Exception:
@@ -793,6 +796,10 @@ def section_5_live_e2e(live: bool = False, args: Optional[argparse.Namespace] = 
         return
 
     record(sec, "5.1 Live E2E preconditions", "PASS", reason)
+
+    if args is None:
+        import argparse
+        args = argparse.Namespace(judge_variant="baseline", verbose=False)
 
     # Force TWILIO_* empty and in-memory DB for this process
     os.environ.pop("TWILIO_ACCOUNT_SID", None)
@@ -1284,7 +1291,7 @@ def main() -> int:
     if not sections_to_run:
         sections_to_run = list(SECTION_RUNNERS.keys())
 
-    live_mode = args.live or "5" in sections_to_run
+    live_mode = args.live
 
     print("=" * 70)
     print("AegisProtocol Verification Audit")

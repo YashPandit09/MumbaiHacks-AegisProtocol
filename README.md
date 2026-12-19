@@ -72,6 +72,9 @@ uvicorn main:app --host 127.0.0.1 --port 8000 --reload
 
 Open `http://127.0.0.1:8000` for the web UI, `http://127.0.0.1:8000/dashboard` for the claims feed, and `http://127.0.0.1:8000/docs` for interactive OpenAPI docs.
 
+### Dashboard dataset
+The dashboard claims feed (`/api/dashboard/claims`) loads from `backend/data/dashboard_sample.jsonl.gz`, a gzip-compressed JSONL sample of the WELFake dataset (5000 claims, ~207 KB). This replaced the 1.49 MB `WELFake_Dataset.xlsx` to reduce repo size and load time. The sample is loaded lazily and cached for 60 seconds. Source label is preserved as `"WELFake dataset (sample)"`.
+
 ---
 
 ## Screenshots / Demo

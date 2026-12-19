@@ -48,7 +48,7 @@ Other warnings observed:
 | Request | Status | Body (first 200 chars) |
 |---|---|---|
 | `GET /api/healthz` | 200 | `{"status":"ok"}` |
-| `GET /api/dashboard/claims` | 200 | 15 claims from `WELFake_Dataset.xlsx` |
+| `GET /api/dashboard/claims` | 200 | 15 claims from `dashboard_sample.jsonl.gz` |
 | `GET /` | 200 | `index.html` (homepage) |
 | `GET /dashboard` | 200 | `dashboard.html` |
 | `POST /api/claims/submit` | 200 | `{"claim_id":"...","status":"pending","is_new":true}` |
@@ -225,7 +225,8 @@ All 22 packages installed successfully with no missing/unpinned failures (`pip i
 ## 6. Anything Else Notable
 
 ### File hygiene
-- `backend/data/WELFake_Dataset.xlsx` = **1,490,040 bytes (~1.49 MB)** checked into git. Flagged for size; **not** gitignored yet per instructions. Consider adding to `.gitignore` or Git LFS before production.
+- `backend/data/WELFake_Dataset.xlsx` removed from git (was 1,490,040 bytes). Replaced with `backend/data/dashboard_sample.jsonl.gz` (206,917 bytes, 86% smaller) for lazy dashboard loading.
+- `dashboard_sample.jsonl.gz` is tracked in git; generated from the source xlsx using `scripts/build_dashboard_sample.py` (kept offline for reference).
 - `.gitignore` previously had null-byte corruption on the `backend/data/*.csv` lines; rewritten cleanly in this session.
 - `.gitignore` was missing `.venv/`; added.
 - `__pycache__/` and `*.pyc` directories exist in the repo (untracked, gitignored).
