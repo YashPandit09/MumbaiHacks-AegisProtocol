@@ -102,7 +102,7 @@ class EvidenceCitation(BaseModel):
     stance: Literal["supporting", "refuting", "neutral"]
     summary: str
     relevance: Literal["high", "medium", "low"] = "medium"
-    supports_claim_as_stated: bool = True
+    bearing: Literal["supports", "contradicts", "context"] = "context"
 
 
 class JudgeVerdictSchema(BaseModel):
@@ -430,16 +430,18 @@ async def verify_claim_grounded(claim_text: str) -> Dict[str, Any]:
     source_map: Dict[int, SearchResult] = {src.id: src for src in retrieved}
     validated_evidence: List[Dict[str, Any]] = []
     for cit in judge.evidence:
-        # Drop low relevance items (A3)
+        # Drop low-relevance items (A3)
         if cit.relevance == "low":
             logger.info("Dropping low-relevance evidence source_id=%s", cit.source_id)
             continue
-        # A source may only be stored as supporting/refuting if it supports the
-        # claim as stated AND is high/medium relevance; otherwise force neutral.
-        if cit.stance in ("supporting", "refuting") and (
-            not cit.supports_claim_as_stated or cit.relevance == "low"
-        ):
-            cit.stance = "neutral"
+        # Derive stance from bearing: a source supports the claim only if it
+        # explicitly says so AND is relevant; otherwise neutral/context.
+        if cit.bearing == "supports" and cit.relevance in ("high", "medium") and cit.summary:
+            stance = "supporting"
+        elif cit.bearing == "contradicts" and cit.relevance in ("high", "medium") and cit.summary:
+            stance = "refuting"
+        else:
+            stance = "neutral"
         src = source_map.get(cit.source_id)
         if src is None:
             logger.info("Dropping hallucinated evidence source_id=%s", cit.source_id)
@@ -450,10 +452,10 @@ async def verify_claim_grounded(claim_text: str) -> Dict[str, Any]:
                 "source_url": src.url,
                 "domain": src.domain,
                 "title": src.title,
-                "stance": cit.stance,
+                "stance": stance,
                 "summary": cit.summary,
                 "relevance": cit.relevance,
-                "supports_claim_as_stated": cit.supports_claim_as_stated,
+                "bearing": cit.bearing,
                 "tier": classify_tier(src.domain),
             }
         )
