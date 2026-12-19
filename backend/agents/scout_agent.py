@@ -122,11 +122,11 @@ def _fetch_stock_data_sync(ticker: str) -> Dict:
             # Fallback to daily closes
             hist = tk.history(period="5d", interval="1d")
         if hist.empty:
-            raise TickerNotFound(f"No price data for {ticker}")
+            raise MarketDataUnavailable(f"No price data for {ticker}")
 
         closes = [float(p) for p in hist["Close"].dropna().tolist()]
         if len(closes) < 2:
-            raise TickerNotFound(f"Insufficient price points for {ticker}")
+            raise MarketDataUnavailable(f"Insufficient price points for {ticker}")
 
         result = {
             "ticker": ticker,

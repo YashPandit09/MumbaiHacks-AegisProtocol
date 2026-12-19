@@ -254,8 +254,8 @@ def section_1_repo_env(live: bool = False) -> None:
             return await agent.process_task({"ticker": "DEMO.NS"})
 
         demo_result = asyncio.run(_demo_test())
-        if demo_result.get("demo_mode") and demo_result.get("status") == "completed":
-            record(sec, "1.4 Scout DEMO.NS demo mode", "PASS", f"DEMO.NS status={demo_result.get('status')} demo_mode={demo_result.get('demo_mode')}")
+        if demo_result.get("demo") and demo_result.get("status") == "completed":
+            record(sec, "1.4 Scout DEMO.NS demo mode", "PASS", f"DEMO.NS status={demo_result.get('status')} demo={demo_result.get('demo')}")
         else:
             record(sec, "1.4 Scout DEMO.NS demo mode", "FAIL", f"Unexpected: {demo_result}")
     except Exception as e:
@@ -465,10 +465,24 @@ def section_3_structure(live: bool = False) -> None:
     ]
     ticker_fails = []
     try:
-        from backend.agents.scout_agent import ScoutAgent
+        from backend.agents.scout_agent import ScoutAgent, TickerNotFound, MarketDataUnavailable
         scout = ScoutAgent()
         for ticker, should_pass in ticker_tests:
-            result = asyncio.run(scout.process_task({"ticker": ticker}))
+            try:
+                result = asyncio.run(scout.process_task({"ticker": ticker}))
+            except TickerNotFound as e:
+                # Invalid ticker format correctly raises TickerNotFound
+                if should_pass:
+                    ticker_fails.append((ticker, "should pass but raised TickerNotFound"))
+                # should_pass=False: correct behavior — invalid ticker rejected
+                continue
+            except MarketDataUnavailable:
+                # No network/data — not an invalid-ticker rejection
+                if should_pass:
+                    pass  # valid ticker, could not fetch data — acceptable
+                else:
+                    ticker_fails.append((ticker, "should fail but got market_data_unavailable"))
+                continue
             if should_pass:
                 if result.get("status") == "failed" and result.get("error_code") == "market_data_unavailable":
                     if "Invalid ticker" in str(result.get("error", "")):
