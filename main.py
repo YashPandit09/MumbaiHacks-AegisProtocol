@@ -8,12 +8,14 @@ API routes only (no HTML/static serving).
 import asyncio
 import logging
 import os
+import uuid
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.responses import FileResponse
 from starlette.middleware.cors import CORSMiddleware as StarletteCORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from backend.main import app as backend_app
+from backend.config import set_request_id, reset_request_id, get_request_id
 
 logger = logging.getLogger(__name__)
 
@@ -95,6 +97,19 @@ app.add_middleware(
     allow_headers=["Content-Type", "Authorization", "X-Request-ID"],
     max_age=600,
 )
+
+
+@app.middleware("http")
+async def request_id_middleware(request, call_next):
+    """Attach a request id to the request context and every log line."""
+    rid = request.headers.get("X-Request-ID") or str(uuid.uuid4())
+    set_request_id(rid)
+    try:
+        response = await call_next(request)
+    finally:
+        reset_request_id()
+    response.headers["X-Request-ID"] = rid
+    return response
 
 # Mount backend JSON API at /api
 app.mount("/api", backend_app)

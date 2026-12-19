@@ -507,11 +507,11 @@ def start_war_room(tickers: List[str], interval: int = 300):
 
 
 if __name__ == "__main__":
-    print("\n" + "="*80)
-    print("🏛️ STRATEGIC CRISIS GOVERNOR TEST")
-    print("="*80)
-    
+    logger.info("\n" + "=" * 80)
+    logger.info("🏛️ STRATEGIC CRISIS GOVERNOR TEST")
+    logger.info("=" * 80)
+
     # Test single scan
-    print("\n🧪 Testing single ticker scan...")
+    logger.info("\n🧪 Testing single ticker scan...")
     result = scan_ticker("RELIANCE.NS")
-    print(json.dumps(result, indent=2, default=str))
+    logger.info(json.dumps(result, indent=2, default=str))

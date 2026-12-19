@@ -502,11 +502,11 @@ if __name__ == "__main__":
         result = await scout_agent.process_task(
             {"ticker": "TATAMOTORS.NS", "type": "volatility_check"}
         )
-        print("\n" + "=" * 60)
-        print("SCOUT AGENT TEST RESULTS")
-        print("=" * 60)
+        logger.info("\n" + "=" * 60)
+        logger.info("SCOUT AGENT TEST RESULTS")
+        logger.info("=" * 60)
         import json
 
-        print(json.dumps(result, indent=2))
+        logger.info(json.dumps(result, indent=2))
 
     asyncio.run(main())

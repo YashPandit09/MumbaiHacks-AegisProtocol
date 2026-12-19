@@ -8,12 +8,45 @@ use `safe_summary()` for presence-only logging.
 
 import logging
 import re
+import uuid
+from contextvars import ContextVar
 from functools import lru_cache
 from typing import List, Literal, Optional
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings
 
 logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# Request-id context (propagated to every log line during a request)
+# ---------------------------------------------------------------------------
+
+request_id_var: ContextVar[str] = ContextVar("request_id", default="-")
+
+
+def get_request_id() -> str:
+    """Return the current request id, or "-" when outside a request."""
+    return request_id_var.get("-")
+
+
+def set_request_id(rid: str) -> None:
+    """Set the current request id (called by request middleware)."""
+    request_id_var.set(rid)
+
+
+def reset_request_id() -> None:
+    """Reset the current request id (called after a request finishes)."""
+    request_id_var.set("-")
+
+
+class RequestIdFilter(logging.Filter):
+    """Logging filter that injects the current request id into each record."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.request_id = get_request_id()
+        return True
+
+
 
 
 def _is_placeholder(value: Optional[str]) -> bool:

@@ -202,7 +202,7 @@ async def analyze_stock_live(request: ScoutAnalyzeRequest):
             company_news_result = {
                 "sources": {"news": trending.fetch_news(company_name)}
             }
-        logger.info(f"[DEBUG] Trending Agent returned: {company_news_result}")
+        logger.debug("[DEBUG] Trending Agent returned: %s", str(company_news_result)[:300])
 
         ceo_news = []
         analysis_news = []

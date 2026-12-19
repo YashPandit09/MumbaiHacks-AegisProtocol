@@ -16,7 +16,12 @@ from fastapi import FastAPI, Request
 from starlette.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 
-from backend.config import get_settings
+from backend.config import (
+    get_settings,
+    set_request_id,
+    reset_request_id,
+    RequestIdFilter,
+)
 from backend.log_redaction import install_redaction
 from backend.services.llm_client import LLMError
 
@@ -50,10 +55,15 @@ async def lifespan(app: FastAPI):
         install_redaction(settings)
         logging.basicConfig(
             level=settings.LOG_LEVEL,
-            format='ts=%(asctime)s level=%(levelname)s logger=%(name)s msg="%(message)s"',
+            format='ts=%(asctime)s level=%(levelname)s logger=%(name)s '
+                   'rid=%(request_id)s msg="%(message)s"',
             datefmt='%Y-%m-%d %H:%M:%S',
             encoding='utf-8',
+            filters=[RequestIdFilter()],
         )
+        # Ensure every log record carries the request id, even for loggers
+        # that do not propagate to the root handler.
+        logging.getLogger().addFilter(RequestIdFilter())
         logger.info("[Aegis] Config: %s", settings.safe_summary())
 
         app.add_middleware(GZipMiddleware, minimum_size=500)
@@ -124,15 +134,25 @@ async def llm_error_handler(request: Request, exc: LLMError):
 import time  # noqa: E402
 import uuid  # noqa: E402
 
+from backend.config import set_request_id, reset_request_id, RequestIdFilter
+
 @app.middleware("http")
 async def request_logger(request: Request, call_next):
     rid = request.headers.get("X-Request-ID") or str(uuid.uuid4())
+    set_request_id(rid)
     start = time.perf_counter()
-    response = await call_next(request)
+    try:
+        response = await call_next(request)
+    finally:
+        reset_request_id()
     duration = (time.perf_counter() - start) * 1000.0
     logger.info(
-        f"[HTTP] rid={rid} method={request.method} path={request.url.path} "
-        f"status={response.status_code} duration_ms={duration:.1f}"
+        "rid=%s method=%s path=%s status=%s duration_ms=%.1f",
+        rid,
+        request.method,
+        request.url.path,
+        response.status_code,
+        duration,
     )
     response.headers["X-Request-ID"] = rid
     return response
