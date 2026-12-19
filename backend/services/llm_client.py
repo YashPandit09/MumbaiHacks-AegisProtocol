@@ -26,6 +26,7 @@ import logging
 import random
 import re
 import time
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Type, TypeVar
 
 from openai import (
@@ -263,6 +264,45 @@ def _build_json_schema_format(schema: Type[BaseModel]) -> Dict[str, Any]:
     }
 
 
+_LLM_CAPABILITIES_CACHE: Optional[Dict[str, str]] = None
+
+
+def _load_llm_capabilities() -> Dict[str, str]:
+    """Load model -> default json mode mapping from backend/data/llm_capabilities.json.
+
+    A model mapped to "json_object" skips the strict json_schema request
+    entirely (avoiding a wasted provider 400 on models that reject it) while
+    the runtime json_schema->json_object downgrade remains as a safety net for
+    any other model.
+    """
+    global _LLM_CAPABILITIES_CACHE
+    if _LLM_CAPABILITIES_CACHE is not None:
+        return _LLM_CAPABILITIES_CACHE
+    path = Path(__file__).resolve().parent.parent / "data" / "llm_capabilities.json"
+    try:
+        _LLM_CAPABILITIES_CACHE = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        _LLM_CAPABILITIES_CACHE = {}
+    return _LLM_CAPABILITIES_CACHE
+
+
+def get_effective_json_mode(model: Optional[str]) -> str:
+    """Return the effective JSON mode for a model.
+
+    Returns "json_object" if the model is mapped in llm_capabilities.json
+    (e.g. models known to reject strict json_schema), otherwise falls back to
+    the configured LLM_JSON_MODE so the runtime downgrade safety net applies.
+    """
+    settings = get_settings()
+    mode = settings.LLM_JSON_MODE
+    if model:
+        capabilities = _load_llm_capabilities()
+        mapped = capabilities.get(model)
+        if mapped in ("json_schema", "json_object"):
+            mode = mapped
+    return mode
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -326,6 +366,21 @@ def _extract_retry_after(exc: Exception) -> Optional[float]:
         return max(0.0, min(delay, 60.0))
     except (TypeError, ValueError):
         return None
+
+
+_MAX_LOG_MSG_CHARS = 200
+
+
+def _redact_message(msg: str) -> str:
+    """Truncate and redact a provider error message for safe logging.
+
+    Never include prompt text or secret values; keep only a short prefix so
+    the error class/type is still diagnosable.
+    """
+    cleaned = (msg or "").replace("\n", " ")[:_MAX_LOG_MSG_CHARS]
+    if len(msg or "") > _MAX_LOG_MSG_CHARS:
+        cleaned += "..."
+    return cleaned
 
 
 def _is_schema_rejection(exc: Exception) -> bool:
@@ -480,9 +535,13 @@ async def _call_once_with_retries(
                     and _is_schema_rejection(exc)
                 ):
                     logger.warning(
-                        "Provider rejected json_schema response_format for model=%s; "
+                        "Provider rejected json_schema response_format for model=%s "
+                        "(provider_error=%s, status=%s, message=%s); "
                         "downgrading to json_object",
                         model,
+                        type(exc).__name__,
+                        getattr(exc, "status_code", None),
+                        _redact_message(str(exc)),
                     )
                     if schema_name is not None:
                         _mark_downgraded(model, schema_name)
@@ -559,9 +618,12 @@ async def _call_once_with_retries(
                     and _is_schema_rejection(exc)
                 ):
                     logger.warning(
-                        "Provider rejected json_schema response_format (status=%s); "
+                        "Provider rejected json_schema response_format "
+                        "(status=%s, provider_error=%s, message=%s); "
                         "downgrading to json_object",
                         exc.status_code,
+                        type(exc).__name__,
+                        _redact_message(str(exc)),
                     )
                     if schema_name is not None:
                         _mark_downgraded(model, schema_name)
@@ -783,7 +845,8 @@ async def generate_json(
     one repair retry if parsing/validation fails before raising `LLMResponseError`.
     """
     settings = get_settings()
-    if settings.LLM_JSON_MODE == "json_schema":
+    effective_mode = get_effective_json_mode(model)
+    if effective_mode == "json_schema":
         response_format: Dict[str, Any] = _build_json_schema_format(schema)
     else:
         response_format = {"type": "json_object"}
