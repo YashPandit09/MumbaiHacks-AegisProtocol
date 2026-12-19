@@ -281,9 +281,10 @@ async def test_scout_router_normal_ticker_200(monkeypatch):
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["ticker"] == "AAPL"
-    assert body["stock"]["status"] == "completed"
-    assert body["stock"]["market_data_available"] is True
-    assert body["news"]["company"][0]["title"].startswith("News about")
+    assert body["status"] == "completed"
+    assert body["market_data_available"] is True
+    assert isinstance(body["current_price"], (int, float))
+    assert body["articles"][0]["title"].startswith("News about")
 
 
 @pytest.mark.asyncio
@@ -351,9 +352,47 @@ async def test_scout_router_demo_200(monkeypatch):
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["ticker"] == "DEMO.NS"
-    assert body["stock"]["demo"] is True
-    assert body["stock"]["source"] == "synthetic"
-    assert body["stock"]["market_data_available"] is False
+    assert body["demo"] is True
+    assert body["source"] == "synthetic"
+    assert body["market_data_available"] is False
+
+
+@pytest.mark.asyncio
+async def test_scout_router_demo_no_yfinance_call(monkeypatch):
+    """H2(a): DEMO.NS makes NO yfinance network calls (no company-name lookup)."""
+    from main import app
+    from backend.routers import agents as agents_router
+    from backend.config import get_settings
+    import backend.agents.scout_agent as sa
+
+    monkeypatch.setattr(
+        agents_router,
+        "get_settings",
+        lambda: Settings(LLM_API_KEY="gsk_testkey1234567890"),
+    )
+    get_settings.cache_clear()
+
+    yfinance_calls = []
+
+    class _TrackingTicker:
+        def __init__(self, symbol):
+            yfinance_calls.append(symbol)
+            self._symbol = symbol
+
+        @property
+        def info(self):
+            return {"shortName": f"Company for {self._symbol}"}
+
+    monkeypatch.setattr(sa.yf, "Ticker", _TrackingTicker)
+    _stub_trending_scan(monkeypatch)
+
+    client = TestClient(app)
+    resp = client.post("/api/scout/analyze", json={"ticker": "DEMO.NS"})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["demo"] is True
+    # DEMO.NS must not trigger any yfinance.Ticker() calls
+    assert len(yfinance_calls) == 0, f"DEMO.NS made yfinance calls: {yfinance_calls}"
 
 
 @pytest.mark.asyncio
@@ -396,7 +435,8 @@ async def test_scout_router_company_name_and_news_query(monkeypatch):
     # Company name resolved from yfinance info (shortName "Apple Inc.")
     assert captured_news["asset_name"] == "Apple Inc."
     # News query uses the resolved company name
-    assert any("Apple" in item["title"] for item in body["news"]["company"])
+    assert body["company_name"] == "Apple Inc."
+    assert any("Apple" in item["title"] for item in body["articles"])
 
 
 @pytest.mark.asyncio
@@ -419,5 +459,5 @@ async def test_scout_router_demo_projected_loss_sign(monkeypatch):
     resp = client.post("/api/scout/analyze", json={"ticker": "DEMO.NS"})
     assert resp.status_code == 200, resp.text
     body = resp.json()
-    assert body["stock"]["prediction"]["trend"] == "DOWNWARD"
-    assert body["stock"]["prediction"]["projected_loss"] < 0
+    assert body["prediction"]["trend"] == "DOWNWARD"
+    assert body["prediction"]["projected_loss"] < 0

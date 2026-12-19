@@ -11,9 +11,9 @@ Endpoints (mounted under /api, no /api prefix here):
 import logging
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from backend.config import get_settings
 from backend.agents.scout_agent import (
@@ -42,6 +42,49 @@ class TrendingScanRequest(BaseModel):
 class ScoutAnalyzeRequest(BaseModel):
     """Request body for Scout stock analysis."""
     ticker: str
+
+
+class ScoutStats(BaseModel):
+    """Volatility statistics for a scout analysis."""
+    z_score: float
+    volatility_status: str
+    mean: float
+    std_dev: float
+
+
+class ScoutPrediction(BaseModel):
+    """Price prediction for a scout analysis."""
+    projected_price_1hr: float
+    projected_loss: float
+    trend: str
+    slope: Optional[float] = None
+
+
+class ScoutArticle(BaseModel):
+    """A single news article in a scout analysis."""
+    title: str
+    source: str
+    time: str
+
+
+class ScoutAnalyzeResponse(BaseModel):
+    """Response model for POST /api/scout/analyze.
+
+    Explicit contract so the frontend, verify_all, and OpenAPI all read
+    the same keys: ticker, company_name, current_price,
+    market_data_available, stats, prediction, articles, demo, source, status.
+    """
+    ticker: str
+    company_name: Optional[str] = None
+    current_price: Optional[float] = None
+    market_data_available: bool = False
+    stats: ScoutStats
+    prediction: ScoutPrediction
+    articles: List[ScoutArticle] = Field(default_factory=list)
+    demo: bool = False
+    source: str = "unknown"
+    status: str = "completed"
+    analyzed_at: str
 
 
 class DefenseRequest(BaseModel):
@@ -171,7 +214,7 @@ async def get_trending_news():
         raise HTTPException(status_code=500, detail=f"Failed to fetch trending news: {str(e)}")
 
 
-@router.post("/scout/analyze")
+@router.post("/scout/analyze", response_model=ScoutAnalyzeResponse)
 async def analyze_stock_live(request: ScoutAnalyzeRequest):
     """Analyze any stock with real-time data and news.
 
@@ -179,61 +222,84 @@ async def analyze_stock_live(request: ScoutAnalyzeRequest):
     """
     logger.info(f"[API] POST /scout/analyze - ticker={request.ticker}")
 
+    settings = get_settings()
+    demo_mode = bool(settings.DEMO_MODE)
+    is_demo_ticker = request.ticker == "DEMO.NS"
+    use_demo = demo_mode or is_demo_ticker
+
     try:
         scout = ScoutAgent()
         trending = TrendingAgent()
 
         # Get stock data via process_task (raises TickerNotFound /
         # MarketDataUnavailable which we map to HTTP errors below).
+        # For DEMO.NS or DEMO_MODE, process_task returns synthetic data
+        # with NO network calls.
         logger.info(f"Fetching stock data for {request.ticker}")
         stock_data = await scout.process_task(
             {"ticker": request.ticker}
         )
 
-        # Get company name from yfinance (stem fallback), used for news query
-        company_name = await _get_company_name_cached(request.ticker)
-        logger.info(f"[DEBUG] Ticker: {request.ticker} -> Company: {company_name}")
-
-        # Fetch news - use scan mode for general news (tolerate missing LLM key
-        # on Scout). Never fabricate market data from news.
-        logger.info(f"Fetching general news for {company_name}")
-        try:
-            company_news_result = await trending.scan_async(company_name, {})
-        except LLMError:
-            company_news_result = {
-                "sources": {"news": trending.fetch_news(company_name)}
-            }
-        logger.debug("[DEBUG] Trending Agent returned: %s", str(company_news_result)[:300])
-
-        ceo_news = []
-        analysis_news = []
-
-        company_articles = []
-        source_news = company_news_result.get("sources", {}).get("news", [])
-        if source_news:
-            logger.info(f"[DEBUG] Found {len(source_news)} articles")
-            for article in source_news[:5]:
-                logger.info(f"[DEBUG] Article: {article.get('title', 'No title')}")
-                company_articles.append({
-                    'title': article.get('title', 'No title'),
-                    'source': article.get('source', 'Unknown'),
-                    'time': article.get('published', 'Recent'),
-                })
+        # Company name: for demo mode / DEMO.NS, skip yfinance lookup entirely
+        # (no network calls). Otherwise resolve from yfinance with stem fallback.
+        if use_demo:
+            company_name = request.ticker.split(".")[0]
+            logger.info(f"Ticker: {request.ticker} -> Company: {company_name} (demo, no lookup)")
         else:
-            logger.warning("[DEBUG] No articles found in scan result")
+            company_name = await _get_company_name_cached(request.ticker)
+            logger.info(f"Ticker: {request.ticker} -> Company: {company_name}")
 
-        logger.info(f"[DEBUG] Extracted {len(company_articles)} articles for response")
+        # Fetch news - use the company name as the query. Only do this for
+        # non-demo mode; in demo mode we skip news to avoid any network calls.
+        company_articles: List[dict] = []
+        if not use_demo:
+            logger.info(f"Fetching general news for {company_name}")
+            try:
+                company_news_result = await trending.scan_async(company_name, {})
+            except LLMError:
+                company_news_result = {
+                    "sources": {"news": trending.fetch_news(company_name)}
+                }
+            logger.debug("Trending Agent returned news for %s", company_name)
 
-        result = {
-            "stock": stock_data,
-            "news": {
-                "company": company_articles,
-                "ceo": ceo_news,
-                "analysis": analysis_news,
-            },
-            "ticker": request.ticker,
-            "analyzed_at": datetime.now().isoformat(),
-        }
+            source_news = company_news_result.get("sources", {}).get("news", [])
+            if source_news:
+                logger.info(f"Found {len(source_news)} articles for {company_name}")
+                for article in source_news[:5]:
+                    company_articles.append({
+                        "title": article.get("title", "No title"),
+                        "source": article.get("source", "Unknown"),
+                        "time": article.get("published", "Recent"),
+                    })
+            else:
+                logger.warning("No articles found in scan result for %s", company_name)
+        else:
+            logger.info("Demo mode: skipping news fetch for %s", request.ticker)
+
+        # Build the explicit response per ScoutAnalyzeResponse contract
+        result = ScoutAnalyzeResponse(
+            ticker=request.ticker,
+            company_name=company_name,
+            current_price=stock_data.get("current_price"),
+            market_data_available=stock_data.get("market_data_available", False),
+            stats=ScoutStats(
+                z_score=stock_data.get("stats", {}).get("z_score", 0.0),
+                volatility_status=stock_data.get("stats", {}).get("volatility_status", "UNKNOWN"),
+                mean=stock_data.get("stats", {}).get("mean", 0.0),
+                std_dev=stock_data.get("stats", {}).get("std_dev", 0.0),
+            ),
+            prediction=ScoutPrediction(
+                projected_price_1hr=stock_data.get("prediction", {}).get("projected_price_1hr", 0.0),
+                projected_loss=stock_data.get("prediction", {}).get("projected_loss", 0.0),
+                trend=stock_data.get("prediction", {}).get("trend", "UNKNOWN"),
+                slope=stock_data.get("prediction", {}).get("slope"),
+            ),
+            articles=company_articles,
+            demo=stock_data.get("demo", False),
+            source=stock_data.get("source", "unknown"),
+            status=stock_data.get("status", "completed"),
+            analyzed_at=datetime.now(timezone.utc).isoformat(),
+        )
 
         logger.info(f"[API] Scout analysis complete for {request.ticker}")
         return result

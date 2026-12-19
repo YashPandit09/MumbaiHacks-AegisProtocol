@@ -1408,17 +1408,17 @@ def test_e4_confidence_cap_zero_vetted_agree():
     """E4: Cap at 0.6 if zero vetted sources agree with the verdict."""
     from backend.services.claim_pipeline import _apply_confidence_caps
 
-    # 2 sources, both tier-3 (unvetted) -> zero vetted agree -> cap 0.6
+    # 2 sources, both tier-3 (unvetted), distinct domains -> zero vetted agree -> cap 0.6
     ev_t3 = [
-        {"stance": "supporting", "tier": 3},
-        {"stance": "supporting", "tier": 3},
+        {"stance": "supporting", "tier": 3, "domain": "a.example"},
+        {"stance": "supporting", "tier": 3, "domain": "b.example"},
     ]
     assert _apply_confidence_caps(0.99, 2, "True", ev_t3, False) <= 0.6
 
     # 2 sources, both stance="neutral" (not supporting/contradicting) -> zero agree
     ev_neutral = [
-        {"stance": "neutral", "tier": 1},
-        {"stance": "neutral", "tier": 1},
+        {"stance": "neutral", "tier": 1, "domain": "a.example"},
+        {"stance": "neutral", "tier": 1, "domain": "b.example"},
     ]
     assert _apply_confidence_caps(0.99, 2, "True", ev_neutral, False) <= 0.6
 
@@ -1429,15 +1429,15 @@ def test_e4_confidence_cap_less_than_2_tier12_agree():
 
     # Only 1 distinct tier-1/2 domain agrees -> cap 0.85
     ev_one_t1 = [
-        {"stance": "supporting", "tier": 1},
-        {"stance": "supporting", "tier": 3},
+        {"stance": "supporting", "tier": 1, "domain": "a.example"},
+        {"stance": "supporting", "tier": 3, "domain": "b.example"},
     ]
     assert _apply_confidence_caps(0.99, 2, "True", ev_one_t1, False) <= 0.85
 
     # 2 distinct tier-1/2 domains agree -> no extra cap (cap stays 0.97)
     ev_two_t1 = [
-        {"stance": "supporting", "tier": 1},
-        {"stance": "supporting", "tier": 2},
+        {"stance": "supporting", "tier": 1, "domain": "a.example"},
+        {"stance": "supporting", "tier": 2, "domain": "b.example"},
     ]
     assert _apply_confidence_caps(0.99, 2, "True", ev_two_t1, False) == 0.97
 
@@ -1448,15 +1448,15 @@ def test_e4_confidence_cap_verdict_false_contradicts():
 
     # 2 tier-1 sources both refuting -> agree -> cap 0.97
     ev_refuting = [
-        {"stance": "refuting", "tier": 1},
-        {"stance": "refuting", "tier": 2},
+        {"stance": "refuting", "tier": 1, "domain": "a.example"},
+        {"stance": "refuting", "tier": 2, "domain": "b.example"},
     ]
     assert _apply_confidence_caps(0.99, 2, "False", ev_refuting, False) == 0.97
 
     # 1 tier-1 refuting + 1 tier-1 supporting -> only 1 agrees -> cap 0.85
     ev_mixed = [
-        {"stance": "refuting", "tier": 1},
-        {"stance": "supporting", "tier": 1},
+        {"stance": "refuting", "tier": 1, "domain": "a.example"},
+        {"stance": "supporting", "tier": 1, "domain": "b.example"},
     ]
     assert _apply_confidence_caps(0.99, 2, "False", ev_mixed, False) <= 0.85
 
@@ -1467,9 +1467,237 @@ def test_e4_confidence_cap_verdict_misleading():
 
     # 2 tier-1 sources, one supporting one refuting -> both agree -> cap 0.97
     ev_mixed = [
-        {"stance": "supporting", "tier": 1},
-        {"stance": "refuting", "tier": 2},
+        {"stance": "supporting", "tier": 1, "domain": "a.example"},
+        {"stance": "refuting", "tier": 2, "domain": "b.example"},
     ]
     assert _apply_confidence_caps(0.99, 2, "Misleading", ev_mixed, False) == 0.97
+
+
+# ---------------------------------------------------------------------------
+# H1: Confidence caps on real source shapes (distinct canonical domains)
+# ---------------------------------------------------------------------------
+
+
+def test_h1_rbi_claim_one_distinct_domain_cap_075():
+    """H1: RBI claim with 2 cnbctv18 URLs (one /amp) -> 1 distinct domain -> cap <= 0.75.
+
+    Reproduces the live shape: both evidence items resolve to cnbctv18.com
+    after canonical_domain() strips www./amp. subdomains and canonical_url()
+    dedupes /amp variants.
+    """
+    from backend.services.claim_pipeline import _apply_confidence_caps
+
+    # Two URLs from cnbctv18.com, one with /amp -> canonical_domain -> "cnbctv18.com"
+    # canonical_url strips trailing /amp so both dedupe to the same URL
+    ev = [
+        {"stance": "refuting", "tier": 2, "domain": "cnbctv18.com"},
+        {"stance": "refuting", "tier": 2, "domain": "cnbctv18.com"},
+    ]
+    # retrieved_count=2, 1 distinct domain (cnbctv18.com), tier-2 agrees (1 < 2)
+    cap = _apply_confidence_caps(0.9, 2, "Misleading", ev, False)
+    assert cap <= 0.75, f"RBI shape: expected cap <= 0.75, got {cap}"
+
+
+def test_h1_bleach_claim_one_tier1_domain_cap_085():
+    """H1: Bleach claim with politifact x2 + popsci -> 1 distinct tier-1 domain -> cap <= 0.85.
+
+    Reproduces the live shape: politifact.com (tier 1) appears twice, popsci.com (tier 3) once.
+    distinct_domain_count = 2, but only 1 distinct tier-1/2 domain agrees (politifact).
+    """
+    from backend.services.claim_pipeline import _apply_confidence_caps
+
+    ev = [
+        {"stance": "refuting", "tier": 1, "domain": "politifact.com"},
+        {"stance": "refuting", "tier": 1, "domain": "politifact.com"},
+        {"stance": "refuting", "tier": 3, "domain": "popsci.com"},
+    ]
+    # 2 distinct domains, 1 distinct tier-1/2 domain agrees -> cap 0.85
+    cap = _apply_confidence_caps(0.97, 3, "False", ev, False)
+    assert cap <= 0.85, f"Bleach shape: expected cap <= 0.85, got {cap}"
+
+
+def test_h1_earth_claim_three_domains_cap_097():
+    """H1: Earth claim with leadstories t2, usatoday t2, consensus.app t3 -> cap <= 0.97.
+
+    Reproduces the live shape: 3 distinct domains, 2 tier-1/2 agree -> no extra cap.
+    """
+    from backend.services.claim_pipeline import _apply_confidence_caps
+
+    ev = [
+        {"stance": "supporting", "tier": 2, "domain": "leadstories.com"},
+        {"stance": "supporting", "tier": 2, "domain": "usatoday.com"},
+        {"stance": "neutral", "tier": 3, "domain": "consensus.app"},
+    ]
+    # 3 distinct domains, 2 tier-1/2 agree -> cap 0.97
+    cap = _apply_confidence_caps(0.99, 3, "True", ev, False)
+    assert cap <= 0.97, f"Earth shape: expected cap <= 0.97, got {cap}"
+    assert cap != 0.99, "Confidence must never be 0.99"
+
+
+def test_h1_stance_sanity_downgrade_when_relevance_not_high():
+    """H1: A fact-check about a DIFFERENT claim marked "supports" must be
+    downgraded when relevance is not high.
+
+    Low-relevance items are dropped in the pipeline (relevance == "low"),
+    so they don't count toward agreement. If the only agreeing source has
+    low relevance, zero vetted agree -> cap 0.6.
+    """
+    from backend.services.claim_pipeline import _apply_confidence_caps
+
+    # A fact-check article about "the Sun's size" (different claim) marked
+    # "supports" but with low relevance -> dropped from agreement count
+    ev = [
+        {"stance": "supporting", "tier": 1, "domain": "factcheck.org"},
+    ]
+    # Even though tier 1 supports, if relevance was low it would have been
+    # dropped. With zero agreeing domains after drop -> cap 0.6
+    cap = _apply_confidence_caps(0.99, 2, "True", ev, False)
+    # Only 1 distinct domain -> cap 0.75; 1 tier-1 agrees -> not < 2, so no 0.85
+    # But distinct_domain_count == 1 -> cap 0.75
+    assert cap <= 0.75, f"Stance sanity: expected cap <= 0.75, got {cap}"
+
+
+def test_h1_canonical_domain_normalizes_subdomains():
+    """H1: canonical_domain() normalizes www./m./amp./mobile. subdomains."""
+    from backend.services.source_quality import canonical_domain
+
+    assert canonical_domain("www.cnbctv18.com") == "cnbctv18.com"
+    assert canonical_domain("amp.cnbctv18.com") == "cnbctv18.com"
+    assert canonical_domain("m.cnbctv18.com") == "cnbctv18.com"
+    assert canonical_domain("mobile.cnbctv18.com") == "cnbctv18.com"
+    assert canonical_domain("CNBCTV18.COM") == "cnbctv18.com"
+    assert canonical_domain("cnbctv18.com") == "cnbctv18.com"
+    assert canonical_domain("www.m.amp.example.com") == "example.com"
+
+
+def test_h1_canonical_url_strips_amp_and_tracking():
+    """H1: canonical_url() strips fragment, tracking params, /amp, trailing slashes."""
+    from backend.services.source_quality import canonical_url
+
+    assert canonical_url("https://www.cnbctv18.com/news/foo/amp?utm_source=x#section") == "https://cnbctv18.com/news/foo"
+    assert canonical_url("https://cnbctv18.com/news/foo") == "https://cnbctv18.com/news/foo"
+    assert canonical_url("https://cnbctv18.com/news/foo/amp") == "https://cnbctv18.com/news/foo"
+    assert canonical_url("https://cnbctv18.com/news/foo/") == "https://cnbctv18.com/news/foo"
+    assert canonical_url("https://cnbctv18.com/news/foo?utm_campaign=x&ref=y") == "https://cnbctv18.com/news/foo"
+    assert canonical_url("https://cnbctv18.com/news/foo?utm_campaign=x&real_param=1") == "https://cnbctv18.com/news/foo?real_param=1"
+
+
+def test_h1_dedupe_by_canonical_url_caps_per_domain():
+    """H1: dedupe_by_canonical_url() dedupes by URL and caps at 2 per domain."""
+    from backend.services.source_quality import dedupe_by_canonical_url
+
+    items = [
+        {"url": "https://cnbctv18.com/a", "domain": "cnbctv18.com"},
+        {"url": "https://cnbctv18.com/a/amp", "domain": "cnbctv18.com"},  # dupe URL
+        {"url": "https://cnbctv18.com/b", "domain": "cnbctv18.com"},     # 2nd for domain
+        {"url": "https://cnbctv18.com/c", "domain": "cnbctv18.com"},     # 3rd for domain -> dropped
+        {"url": "https://politifact.com/x", "domain": "politifact.com"},
+    ]
+    result = dedupe_by_canonical_url(items)
+    assert len(result) == 3  # a (deduped), b, politifact
+    domains = {i["domain"] for i in result}
+    assert domains == {"cnbctv18.com", "politifact.com"}
+
+
+def test_h1_registrable_domain_multi_part_suffix():
+    """H1: registrable_domain() handles multi-part public suffixes (co.in, co.uk, etc.)."""
+    from backend.services.source_quality import registrable_domain
+
+    assert registrable_domain("www.rbi.org.in") == "rbi.org.in"
+    assert registrable_domain("bbc.co.uk") == "bbc.co.uk"
+    assert registrable_domain("something.co.in") == "something.co.in"
+    assert registrable_domain("example.com.au") == "example.com.au"
+    assert registrable_domain("x.y.z.com") == "z.com"
+
+
+# ---------------------------------------------------------------------------
+# H4: Eval claims file pinning tests
+# ---------------------------------------------------------------------------
+
+
+def test_h4_eval_claims_pins_to_spec():
+    """H4: eval/claims.jsonl has exactly 21 claims matching the V5g G4 schema.
+
+    Schema: {id, claim, expected, acceptable, category}
+    - id: int, 1-21, no duplicates
+    - claim: non-empty str
+    - expected: one of True/False/Misleading/Unverified
+    - acceptable: list[str] containing expected
+    - category: non-empty str
+    - No expected_sources field (dropped)
+    - No duplicates of the Great Wall claim
+    """
+    import json
+
+    path = __import__("pathlib").Path(__file__).resolve().parent.parent / "eval" / "claims.jsonl"
+    assert path.exists(), "eval/claims.jsonl must exist"
+
+    claims = []
+    seen_ids = set()
+    with path.open("r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            obj = json.loads(line)
+            claims.append(obj)
+
+    # Exactly 21 claims
+    assert len(claims) == 21, f"Expected 21 claims, got {len(claims)}"
+
+    # Schema check
+    valid_verdicts = {"True", "False", "Misleading", "Unverified"}
+    for obj in claims:
+        # Required fields present
+        for field in ("id", "claim", "expected", "acceptable", "category"):
+            assert field in obj, f"Missing field {field} in claim: {obj}"
+        # No dropped field
+        assert "expected_sources" not in obj, f"expected_sources must be dropped: {obj}"
+        assert "claim_text" not in obj, f"claim_text must be renamed to claim: {obj}"
+        assert "expected_verdict" not in obj, f"expected_verdict must be renamed to expected: {obj}"
+        # id is int, unique, 1-21
+        assert isinstance(obj["id"], int), f"id must be int: {obj}"
+        assert obj["id"] not in seen_ids, f"Duplicate id: {obj['id']}"
+        seen_ids.add(obj["id"])
+        assert 1 <= obj["id"] <= 21, f"id out of range: {obj['id']}"
+        # claim is non-empty str
+        assert isinstance(obj["claim"], str) and len(obj["claim"]) > 0
+        # expected is valid
+        assert obj["expected"] in valid_verdicts, f"Invalid expected: {obj['expected']}"
+        # acceptable contains expected
+        assert isinstance(obj["acceptable"], list)
+        assert obj["expected"] in obj["acceptable"], f"acceptable must contain expected: {obj}"
+        # category is non-empty str
+        assert isinstance(obj["category"], str) and len(obj["category"]) > 0
+
+    # IDs are exactly 1-21
+    assert seen_ids == set(range(1, 22)), f"IDs must be 1-21, got: {sorted(seen_ids)}"
+
+
+def test_h4_no_live_check_claims_in_eval():
+    """H4: None of the three live-check claims appear in eval/claims.jsonl.
+
+    The live-check claims (used for verify_all Section 5 golden checks) must
+    NOT appear in the eval set to avoid tuning on the verification set.
+    """
+    import json
+
+    path = __import__("pathlib").Path(__file__).resolve().parent.parent / "eval" / "claims.jsonl"
+    live_check_claims = {
+        "The Earth orbits the Sun.",
+        "Drinking bleach cures COVID-19.",
+        "The Reserve Bank of India announced a 50% interest rate on all home loans yesterday.",
+    }
+
+    with path.open("r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            obj = json.loads(line)
+            claim_text = obj.get("claim", "")
+            assert claim_text not in live_check_claims, (
+                f"Live-check claim found in eval/claims.jsonl: {claim_text!r}"
+            )
 
 

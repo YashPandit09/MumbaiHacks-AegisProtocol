@@ -308,3 +308,176 @@ def test_env_example_fields_match_settings():
         f".env.example defines fields not present in Settings: {sorted(missing)}"
     )
 
+
+# ---------------------------------------------------------------------------
+# H3: Secret scan canary tests
+# ---------------------------------------------------------------------------
+
+
+def test_h3_empty_short_secret_values_never_match():
+    """H3(1): Empty or short secret values (< 12 chars) never trigger a leak."""
+    from scripts.verify_all import scan_logs_for_secrets
+    import logging
+
+    # Build a minimal settings-like object with only short/empty secrets
+    class _FakeSettings:
+        TWILIO_AUTH_TOKEN = None
+        TWILIO_ACCOUNT_SID = ""
+        SHORT_KEY = "sk-"
+
+    settings = _FakeSettings()
+    records = [
+        logging.LogRecord(
+            name="test.logger", level=logging.WARNING, pathname="", lineno=0,
+            msg="LLM rate limited (model=openai/gpt-oss-120b, attempt=1/3); sleeping 1.00s",
+            args=None, exc_info=None,
+        ),
+    ]
+    leaks = scan_logs_for_secrets(records, settings)
+    assert leaks == [], f"Expected no leaks for short/empty secrets, got: {leaks}"
+
+
+def test_h3_canary_in_log_record_produces_fail(caplog):
+    """H3(2): An injected real-looking canary in a log record produces FAIL."""
+    from scripts.verify_all import scan_logs_for_secrets
+    import logging
+
+    class _FakeSettings:
+        LLM_API_KEY = None
+
+    # Set a real-looking secret value (>= 12 chars, not placeholder)
+    settings = _FakeSettings()
+    from pydantic import SecretStr
+    settings.LLM_API_KEY = SecretStr("gsk_longexamplesecretvalue12345")
+
+    records = [
+        logging.LogRecord(
+            name="backend.llm_client", level=logging.WARNING, pathname="", lineno=0,
+            msg=f"Using key {settings.LLM_API_KEY.get_secret_value()} for request",
+            args=None, exc_info=None,
+        ),
+    ]
+    leaks = scan_logs_for_secrets(records, settings)
+    assert len(leaks) > 0, f"Expected leak for canary secret, got: {leaks}"
+    # Report setting name and logger name, never the value
+    assert "LLM_API_KEY" in leaks[0]
+    assert "backend.llm_client" in leaks[0]
+    assert "gsk_longexamplesecretvalue12345" not in leaks[0]
+
+
+def test_h3_canary_in_stdout_produces_fail():
+    """H3(2): Canary in stdout capture produces FAIL."""
+    from scripts.verify_all import scan_logs_for_secrets
+    import logging
+
+    class _FakeSettings:
+        LLM_API_KEY = None
+
+    settings = _FakeSettings()
+    from pydantic import SecretStr
+    settings.LLM_API_KEY = SecretStr("gsk_stdoutcanarytest12345")
+
+    # Simulate a log record that would appear in stdout
+    records = [
+        logging.LogRecord(
+            name="__main__", level=logging.INFO, pathname="", lineno=0,
+            msg=f"stdout output with {settings.LLM_API_KEY.get_secret_value()}",
+            args=None, exc_info=None,
+        ),
+    ]
+    leaks = scan_logs_for_secrets(records, settings)
+    assert len(leaks) > 0, f"Expected leak for stdout canary, got: {leaks}"
+    assert "LLM_API_KEY" in leaks[0]
+
+
+def test_h3_canary_in_stderr_produces_fail():
+    """H3(2): Canary in stderr capture produces FAIL."""
+    from scripts.verify_all import scan_logs_for_secrets
+    import logging
+
+    class _FakeSettings:
+        ADMIN_API_KEY = None
+
+    settings = _FakeSettings()
+    from pydantic import SecretStr
+    settings.ADMIN_API_KEY = SecretStr("gsk_stderrcanarytest12345")
+
+    records = [
+        logging.LogRecord(
+            name="uvicorn.error", level=logging.ERROR, pathname="", lineno=0,
+            msg=f"stderr error with {settings.ADMIN_API_KEY.get_secret_value()}",
+            args=None, exc_info=None,
+        ),
+    ]
+    leaks = scan_logs_for_secrets(records, settings)
+    assert len(leaks) > 0, f"Expected leak for stderr canary, got: {leaks}"
+    assert "ADMIN_API_KEY" in leaks[0]
+
+
+def test_h3_429_warning_produces_pass():
+    """H3(3): The 429 warning message (no secret) produces PASS."""
+    from scripts.verify_all import scan_logs_for_secrets
+    import logging
+
+    class _FakeSettings:
+        LLM_API_KEY = None
+
+    settings = _FakeSettings()
+    from pydantic import SecretStr
+    settings.LLM_API_KEY = SecretStr("gsk_realkey1234567890")
+
+    records = [
+        logging.LogRecord(
+            name="backend.llm_client", level=logging.WARNING, pathname="", lineno=0,
+            msg="LLM rate limited (model=openai/gpt-oss-120b, attempt=1/3); sleeping 1.00s",
+            args=None, exc_info=None,
+        ),
+    ]
+    leaks = scan_logs_for_secrets(records, settings)
+    assert leaks == [], f"Expected no leaks for 429 warning (no secret), got: {leaks}"
+
+
+# ---------------------------------------------------------------------------
+# H3: LLM metrics tests
+# ---------------------------------------------------------------------------
+
+
+def test_h3_llm_metrics_reset_and_snapshot():
+    """H3: LLMMetrics reset and snapshot work correctly."""
+    from backend.services.llm_client import (
+        get_llm_metrics, reset_llm_state,
+        record_llm_call, record_llm_429, record_llm_fallback,
+        record_llm_downgrade, record_llm_cache_hit,
+    )
+
+    m = get_llm_metrics()
+    m.reset()
+    snap = m.snapshot()
+    assert snap == {
+        "calls": 0, "tokens": 0, "rate_limited_count": 0,
+        "fallback_count": 0, "schema_downgrade_count": 0, "cache_hits": 0,
+    }
+
+    record_llm_call(100)
+    record_llm_call(200)
+    record_llm_429()
+    record_llm_fallback()
+    record_llm_downgrade()
+    record_llm_cache_hit()
+
+    snap = m.snapshot()
+    assert snap["calls"] == 2
+    assert snap["tokens"] == 300
+    assert snap["rate_limited_count"] == 1
+    assert snap["fallback_count"] == 1
+    assert snap["schema_downgrade_count"] == 1
+    assert snap["cache_hits"] == 1
+
+    # Reset clears all
+    reset_llm_state()
+    snap = m.snapshot()
+    assert snap == {
+        "calls": 0, "tokens": 0, "rate_limited_count": 0,
+        "fallback_count": 0, "schema_downgrade_count": 0, "cache_hits": 0,
+    }
+

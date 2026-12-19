@@ -40,6 +40,8 @@ from backend.services.source_quality import (
     max_sources_in_judge,
     snippet_max_chars,
     classify_tier,
+    canonical_domain,
+    distinct_domains_with_tiers,
 )
 
 logger = logging.getLogger(__name__)
@@ -274,47 +276,69 @@ def _apply_confidence_caps(
     validated_evidence: List[Dict[str, Any]],
     demo_mode: bool,
 ) -> float:
-    """Apply confidence caps per A5 and A4.
+    """Apply confidence caps per A5 and A4 (H1).
+
+    Caps are computed on *distinct canonical domains*, not raw evidence items.
+    Multiple URLs from the same domain (e.g. cnbctv18.com and cnbctv18.com/amp)
+    count as a single domain.
 
     Base caps:
       - 0.5 if < 2 sources
       - 0.75 if only 1 distinct domain or only tier-3 sources
-      - 0.9 if < 3 distinct domains
+      - 0.85 unless at least TWO distinct tier-1/tier-2 domains have a
+        stance consistent with the verdict (supports for True, contradicts
+        for False, either for Misleading)
       - 0.97 otherwise
     Never 0.99.
 
     Additional A4 caps:
-      - 0.6 if zero vetted sources agree with the verdict
-      - 0.85 unless at least TWO distinct tier-1/tier-2 domains have a
-        stance consistent with the verdict (supports for True, contradicts
-        for False, either for Misleading)
+      - 0.6 if zero vetted (tier 1 or 2) sources agree with the verdict
     """
     if demo_mode:
         return min(confidence, 0.97)
 
+    # Base cap by source count
     if retrieved_count < 2:
         cap = 0.5
     else:
         cap = 0.97
 
-    # Count agreeing vetted sources (tier 1 or 2 with stance consistent with verdict)
-    agreeing_tier12 = 0
-    for ev in validated_evidence:
-        tier = ev.get("tier", 3)
-        stance = ev.get("stance", "neutral")
-        if tier in (1, 2):
-            if verdict == "True" and stance == "supporting":
-                agreeing_tier12 += 1
-            elif verdict == "False" and stance == "refuting":
-                agreeing_tier12 += 1
-            elif verdict == "Misleading" and stance in ("supporting", "refuting"):
-                agreeing_tier12 += 1
+    # Group validated evidence by canonical domain, keeping best tier per domain
+    domain_tiers = distinct_domains_with_tiers(validated_evidence)
+    distinct_domain_count = len(domain_tiers)
+
+    # Count agreeing vetted sources (tier 1 or 2, distinct domains, stance consistent with verdict)
+    agreeing_domains = 0
+    for domain, tier in domain_tiers.items():
+        if tier not in (1, 2):
+            continue
+        # Find the stance for this domain (any evidence from this domain)
+        for ev in validated_evidence:
+            if canonical_domain(ev.get("domain", "")) == domain:
+                stance = ev.get("stance", "neutral")
+                if verdict == "True" and stance == "supporting":
+                    agreeing_domains += 1
+                    break
+                elif verdict == "False" and stance == "refuting":
+                    agreeing_domains += 1
+                    break
+                elif verdict == "Misleading" and stance in ("supporting", "refuting"):
+                    agreeing_domains += 1
+                    break
+
+    # Only tier-3 sources -> cap at 0.75
+    has_tier12 = any(t in (1, 2) for t in domain_tiers.values())
+    if distinct_domain_count >= 1 and not has_tier12:
+        cap = min(cap, 0.75)
+    # One distinct domain -> cap at 0.75
+    elif distinct_domain_count == 1:
+        cap = min(cap, 0.75)
 
     # Cap at 0.6 if zero vetted sources agree
-    if agreeing_tier12 == 0:
+    if agreeing_domains == 0:
         cap = min(cap, 0.6)
     # Cap at 0.85 unless >= 2 distinct tier-1/tier-2 domains agree
-    elif agreeing_tier12 < 2:
+    elif agreeing_domains < 2:
         cap = min(cap, 0.85)
 
     return min(confidence, cap)
@@ -487,14 +511,6 @@ async def verify_claim_grounded(claim_text: str) -> Dict[str, Any]:
     raw_confidence = max(0.0, min(1.0, float(judge.confidence)))
     explanation = judge.explanation
     grounded = bool(search_available and len(retrieved) > 0)
-
-    confidence = _apply_confidence_caps(
-        raw_confidence,
-        len(retrieved),
-        verdict,
-        validated_evidence,
-        settings.DEMO_MODE,
-    )
 
     confidence = _apply_confidence_caps(
         raw_confidence,

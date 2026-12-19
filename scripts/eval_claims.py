@@ -44,7 +44,10 @@ def _require_live_keys() -> None:
 
 
 def _load_claims(limit: int | None = None) -> list[dict]:
-    """Load eval claims from eval/claims.jsonl."""
+    """Load eval claims from eval/claims.jsonl.
+
+    Expected schema: {id, claim, expected, acceptable, category}
+    """
     path = REPO_ROOT / "eval" / "claims.jsonl"
     if not path.exists():
         print(f"ERROR: {path} not found", file=sys.stderr)
@@ -66,33 +69,41 @@ async def _eval_one_claim(claim: dict, variant: str) -> dict:
     from backend.services import claim_pipeline
     from backend.services.llm_client import LLMNotConfigured
 
-    claim_text = claim["claim_text"]
-    expected = claim.get("expected_verdict")
+    claim_text = claim["claim"]
+    expected = claim.get("expected")
+    acceptable = claim.get("acceptable", [expected])
     category = claim.get("category", "unknown")
+    claim_id = claim.get("id")
 
     try:
         result = await claim_pipeline.verify_claim_grounded(claim_text)
     except LLMNotConfigured as e:
         return {
-            "claim_text": claim_text,
+            "id": claim_id,
+            "claim": claim_text,
             "expected": expected,
             "category": category,
             "status": "ERROR",
             "error": f"LLM not configured: {e}",
         }
 
+    verdict = result.get("verdict")
+    status = "PASS" if verdict in acceptable else "FAIL"
+
     return {
-        "claim_text": claim_text,
+        "id": claim_id,
+        "claim": claim_text,
         "expected": expected,
+        "acceptable": acceptable,
         "category": category,
-        "verdict": result.get("verdict"),
+        "verdict": verdict,
         "confidence": result.get("confidence"),
         "raw_confidence": result.get("raw_confidence"),
         "grounded": result.get("grounded"),
         "search_provider": result.get("search_provider"),
         "evidence_count": len(result.get("evidence", [])),
         "evidence": result.get("evidence", []),
-        "status": "PASS" if result.get("verdict") == expected else "FAIL",
+        "status": status,
     }
 
 
@@ -118,7 +129,7 @@ async def main() -> int:
 
     results = []
     for i, claim in enumerate(claims, 1):
-        print(f"[{i}/{len(claims)}] {claim['claim_text'][:60]}...", end=" ")
+        print(f"[{i}/{len(claims)}] {claim['claim'][:60]}...", end=" ")
         result = await _eval_one_claim(claim, args.judge_variant)
         results.append(result)
         print(f"  -> {result.get('verdict', 'ERROR')} (expected: {result.get('expected')})", end="")
@@ -140,7 +151,7 @@ async def main() -> int:
         print("FAILURES:")
         for r in results:
             if r["status"] == "FAIL":
-                print(f"  - {r['claim'][:60]}... expected={r['expected']}, got={r['verdict']}")
+                print(f"  - id={r.get('id')} {r['claim'][:60]}... expected={r['expected']}, got={r['verdict']}")
 
     # Tier report if requested
     if args.tier_report:
@@ -157,7 +168,7 @@ async def main() -> int:
             if tier_key not in tier_stats:
                 tier_stats[tier_key] = {"passed": 0, "total": 0}
             tier_stats[tier_key]["total"] += 1
-            if r["verdict"] == r["expected"]:
+            if r["verdict"] in r.get("acceptable", [r.get("expected")]):
                 tier_stats[tier_key]["passed"] += 1
 
         for tier_key in sorted(tier_stats.keys()):

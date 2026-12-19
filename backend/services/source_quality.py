@@ -13,6 +13,10 @@ Provides:
   * Denylisted domains are removed before the judge unless fewer than 2 sources
     would remain (then keep them, mark tier 3, cap confidence).
   * Sources are sorted by tier then recency before building the judge prompt.
+  * Canonical domain / URL helpers for dedupe and confidence-cap computation
+    (H1): subdomain normalization (www., m., amp., mobile.), public-suffix aware
+    registrable-domain comparison, and URL canonicalization (strip fragment,
+    tracking query params, trailing /amp, trailing slashes).
 
 Lists live as data (JSON under backend/data/), not code.
 """
@@ -22,7 +26,7 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
-from typing import Any
+from typing import Any, Dict, List
 
 from backend.config import get_settings
 
@@ -30,6 +34,189 @@ logger = logging.getLogger(__name__)
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 SOURCE_QUALITY_DATA_PATH = DATA_DIR / "source_quality.json"
+
+# ---------------------------------------------------------------------------
+# H1: Canonical domain / URL helpers for dedupe and confidence-cap computation
+# ---------------------------------------------------------------------------
+
+# Subdomains to strip when computing the canonical domain.
+_CANONICAL_SUBDOMAINS = ("www.", "m.", "amp.", "mobile.")
+
+# Multi-part public suffixes (registrable domain = label + suffix).
+# Handled explicitly so we don't need a runtime public-suffix list download.
+_PUBLIC_SUFFIXES = (
+    "co.in", "org.in", "co.uk", "com.au", "co.nz", "org.uk", "ac.in",
+    "gov.in", "nic.in", "edu.in", "co.za", "org.za", "net.in",
+)
+
+# Query params that are tracking / noise and should be stripped for URL canonicalization.
+_TRACKING_QUERY_PARAMS = frozenset({
+    "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content",
+    "fbclid", "gclid", "ref", "amp", "utm_id", "utm_sid",
+})
+
+
+def canonical_domain(domain: str) -> str:
+    """Return the canonical form of a domain.
+
+    Steps:
+      1. Lowercase and strip whitespace.
+      2. Strip leading subdomains (www., m., amp., mobile.) repeatedly.
+      3. Return the result (registrable-domain comparison via public-suffix
+         helper is done by callers when needed).
+
+    Examples:
+        "www.cnbctv18.com"  -> "cnbctv18.com"
+        "amp.cnbctv18.com"  -> "cnbctv18.com"
+        "m.facebook.com"    -> "facebook.com"
+        "cnbctv18.com"      -> "cnbctv18.com"
+    """
+    d = (domain or "").lower().strip()
+    # Strip known subdomains repeatedly (e.g. www.m.amp.example.com)
+    changed = True
+    while changed:
+        changed = False
+        for sub in _CANONICAL_SUBDOMAINS:
+            if d.startswith(sub):
+                d = d[len(sub):]
+                changed = True
+                break
+    return d
+
+
+def registrable_domain(domain: str) -> str:
+    """Return the registrable domain (effective TLD + one label).
+
+    Uses a small bundled public-suffix list so that multi-part suffixes like
+    co.in, org.in, co.uk, com.au are handled without a runtime download.
+
+    Examples:
+        "www.cnbctv18.com"  -> "cnbctv18.com"
+        "something.co.in"   -> "something.co.in"
+        "bbc.co.uk"         -> "bbc.co.uk"
+        "x.y.z.com"         -> "z.com"
+    """
+    d = canonical_domain(domain)
+    parts = d.split(".")
+    if len(parts) <= 2:
+        return d
+    # Check if the last two parts form a known multi-part suffix
+    suffix = ".".join(parts[-2:])
+    if suffix in _PUBLIC_SUFFIXES and len(parts) >= 3:
+        return ".".join(parts[-3:])
+    return ".".join(parts[-2:])
+
+
+def canonical_url(url: str) -> str:
+    """Return the canonical form of a URL for dedupe.
+
+    Steps:
+      1. Strip fragment (#...).
+      2. Strip tracking / noise query params.
+      3. Strip trailing /amp or /amp/ path segment.
+      4. Strip trailing slashes.
+      5. Lowercase scheme and host.
+
+    Examples:
+        "https://www.cnbctv18.com/news/foo/amp?utm_source=x#section"
+        -> "https://cnbctv18.com/news/foo"
+    """
+    if not url:
+        return url
+
+    # Strip fragment
+    url = url.split("#", 1)[0]
+
+    # Split scheme://rest
+    if "://" in url:
+        scheme, rest = url.split("://", 1)
+        scheme = scheme.lower()
+    else:
+        scheme, rest = "", url
+
+    # Split host[:port]/path?query
+    if "/" in rest:
+        host_port, path_query = rest.split("/", 1)
+    else:
+        host_port, path_query = rest, ""
+
+    if "?" in path_query:
+        path, query = path_query.split("?", 1)
+    else:
+        path, query = path_query, ""
+
+    # Parse and filter query params
+    kept_params = []
+    if query:
+        for param in query.split("&"):
+            if "=" in param:
+                key = param.split("=", 1)[0].lower()
+            else:
+                key = param.lower()
+            if key not in _TRACKING_QUERY_PARAMS:
+                kept_params.append(param)
+
+    host = host_port.lower().strip()
+    # Strip known subdomains from host for canonical comparison
+    host = canonical_domain(host)
+
+    new_path = path
+    # Strip trailing /amp or /amp/ segment
+    parts = [p for p in new_path.split("/") if p]
+    while parts and parts[-1].lower() == "amp":
+        parts.pop()
+    new_path = "/".join(parts)
+
+    new_query = "&".join(kept_params)
+
+    # Reassemble
+    result = f"{scheme}://{host}"
+    if new_path:
+        result += f"/{new_path}"
+    if new_query:
+        result += f"?{new_query}"
+    return result
+
+
+def dedupe_by_canonical_url(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Dedupe a list of source dicts by canonical URL, keeping the first.
+
+    Also caps at 2 items per canonical domain.
+    """
+    seen_urls: set[str] = set()
+    domain_counts: dict[str, int] = {}
+    result: List[Dict[str, Any]] = []
+    for item in items:
+        url = item.get("url", "")
+        c_url = canonical_url(url)
+        if c_url in seen_urls:
+            continue
+        domain = canonical_domain(item.get("domain", ""))
+        count = domain_counts.get(domain, 0)
+        if count >= 2:
+            continue
+        seen_urls.add(c_url)
+        domain_counts[domain] = count + 1
+        result.append(item)
+    return result
+
+
+def distinct_domains(items: List[Dict[str, Any]]) -> set[str]:
+    """Return the set of canonical domains for a list of source dicts."""
+    return {canonical_domain(i.get("domain", "")) for i in items if i.get("domain")}
+
+
+def distinct_domains_with_tiers(items: List[Dict[str, Any]]) -> dict[str, int]:
+    """Return {canonical_domain: tier} for a list of source dicts."""
+    out: dict[str, int] = {}
+    for i in items:
+        d = canonical_domain(i.get("domain", ""))
+        t = i.get("tier", 3)
+        # Keep the best (lowest) tier seen for each domain
+        if d not in out or t < out[d]:
+            out[d] = t
+    return out
+
 
 
 def _load_source_quality_data() -> dict[str, Any]:
@@ -130,9 +317,17 @@ def filter_and_rank_sources(
     Denylisted domains are removed unless fewer than 2 sources would remain.
     In that case, denylisted sources are kept but marked tier 3.
 
+    Before filtering, sources are deduplicated by canonical URL and capped at
+    2 items per canonical domain (H1).
+
     Returns sources sorted by tier (ascending) then by published date (descending).
     Each source dict gets a "tier" key added.
     """
+    if not sources:
+        return sources
+
+    # H1: Dedupe by canonical URL, cap at 2 items per domain
+    sources = dedupe_by_canonical_url(sources)
     if not sources:
         return sources
 

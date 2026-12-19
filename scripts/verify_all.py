@@ -93,14 +93,20 @@ def mask_secret(value: Optional[str]) -> str:
 
 
 def scan_logs_for_secrets(log_records: List[logging.LogRecord], settings_obj) -> List[str]:
-    """Scan log records for any real secret values from settings.
+    """Scan log records for real secret values from settings.
 
-    Returns a list of (record_level, record_message) pairs where secrets were found.
+    Only scans SecretStr fields that are non-empty, at least 12 chars, and not
+    placeholders. Non-secret string values and empty/short values are ignored.
+    On a hit, reports the setting NAME and log logger name, never the value.
+
+    Returns a list of formatted strings describing each leak.
     """
     secrets_found = []
-    secret_values = []
+    secret_fields = []  # list of (attr_name, secret_value)
 
-    # Collect all real secret values from settings
+    # Collect real secret values from settings (SecretStr fields only)
+    from backend.config import _is_placeholder
+
     for attr_name in dir(settings_obj):
         if attr_name.startswith("_") or attr_name.startswith("model_"):
             continue
@@ -110,19 +116,22 @@ def scan_logs_for_secrets(log_records: List[logging.LogRecord], settings_obj) ->
                 secret_val = val.get_secret_value()
             except Exception:
                 continue
-            if secret_val:
-                secret_values.append(secret_val)
-        elif isinstance(val, str) and len(val) > 8:
-            secret_values.append(val)
+            # Only scan non-empty, >= 12 char, non-placeholder secrets
+            if secret_val and len(secret_val) >= 12 and not _is_placeholder(secret_val):
+                secret_fields.append((attr_name, secret_val))
 
-    if not secret_values:
+    if not secret_fields:
         return secrets_found
 
     for record in log_records:
         msg = record.getMessage()
-        for secret in secret_values:
-            if secret and secret in msg:
-                secrets_found.append((record.levelname, msg[:200]))
+        logger_name = record.name or "root"
+        level = record.levelname
+        for attr_name, secret_val in secret_fields:
+            if secret_val in msg:
+                secrets_found.append(
+                    f"{level} log in logger '{logger_name}': possible leak of setting '{attr_name}'"
+                )
                 break  # Only report once per record
 
     return secrets_found
@@ -1045,8 +1054,8 @@ def section_5_live_e2e(live: bool = False, args: Optional[argparse.Namespace] = 
     log_records = log_capture.get_records()
     secret_leaks = scan_logs_for_secrets(log_records, settings)
     if secret_leaks:
-        for level, msg in secret_leaks:
-            record(sec, "5.7 Log secret check", "FAIL", f"Secret found in {level} log: {msg[:100]}")
+        for leak in secret_leaks:
+            record(sec, "5.7 Log secret check", "FAIL", leak)
     else:
         record(sec, "5.7 Log secret check", "PASS", "No real secrets found in logs")
 
@@ -1059,6 +1068,19 @@ def section_5_live_e2e(live: bool = False, args: Optional[argparse.Namespace] = 
     total_downgrades = sum(cr.get("schema_downgrade_count", 0) for cr in claim_results if isinstance(cr, dict))
     total_wall_time = sum(cr.get("wall_time", 0) for cr in claim_results if isinstance(cr, dict))
 
+    # Also include global LLM client metrics
+    from backend.services.llm_client import get_llm_metrics
+    m = get_llm_metrics()
+    metrics_snapshot = m.snapshot()
+    if metrics_snapshot["calls"] > 0:
+        total_llm_calls = metrics_snapshot["calls"]
+    if metrics_snapshot["rate_limited_count"] > 0:
+        total_429s = metrics_snapshot["rate_limited_count"]
+    if metrics_snapshot["fallback_count"] > 0:
+        total_fallbacks = metrics_snapshot["fallback_count"]
+    if metrics_snapshot["schema_downgrade_count"] > 0:
+        total_downgrades = metrics_snapshot["schema_downgrade_count"]
+
     print(f"\n{'='*70}")
     print("SECTION 5 - RUN SUMMARY")
     print(f"{'='*70}")
@@ -1067,6 +1089,8 @@ def section_5_live_e2e(live: bool = False, args: Optional[argparse.Namespace] = 
     print(f"  Fallback count: {total_fallbacks}")
     print(f"  Schema downgrades: {total_downgrades}")
     print(f"  Total wall time: {total_wall_time:.1f}s")
+    if metrics_snapshot["cache_hits"] > 0:
+        print(f"  Cache hits:     {metrics_snapshot['cache_hits']}")
     if total_llm_calls > 0:
         print(f"  Avg wall time per claim: {total_wall_time / len(claim_results):.1f}s")
 

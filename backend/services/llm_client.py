@@ -189,14 +189,86 @@ class _LLMState:
 _state = _LLMState()
 
 
+class LLMMetrics:
+    """Resettable LLM client metrics for observability and verify_all reporting.
+
+    Tracks: calls, tokens (prompt/completion/total), 429s, fallbacks,
+    downgrades, cache hits.
+    """
+
+    def __init__(self) -> None:
+        self.calls: int = 0
+        self.tokens: int = 0
+        self.rate_limited_count: int = 0
+        self.fallback_count: int = 0
+        self.schema_downgrade_count: int = 0
+        self.cache_hits: int = 0
+
+    def reset(self) -> None:
+        """Reset all counters to zero."""
+        self.calls = 0
+        self.tokens = 0
+        self.rate_limited_count = 0
+        self.fallback_count = 0
+        self.schema_downgrade_count = 0
+        self.cache_hits = 0
+
+    def snapshot(self) -> Dict[str, int]:
+        """Return a copy of all counters as a dict."""
+        return {
+            "calls": self.calls,
+            "tokens": self.tokens,
+            "rate_limited_count": self.rate_limited_count,
+            "fallback_count": self.fallback_count,
+            "schema_downgrade_count": self.schema_downgrade_count,
+            "cache_hits": self.cache_hits,
+        }
+
+
+# Single shared metrics instance.
+_metrics = LLMMetrics()
+
+
 def reset_llm_state() -> None:
-    """Reset all mutable LLM client state (cooldown, downgrade cache, semaphores).
+    """Reset all mutable LLM client state (cooldown, downgrade cache, semaphores, metrics).
 
     Tests call this between runs so state from one test (e.g. a 429 cooldown or
     a cached schema downgrade) cannot leak into another test or into a verify_all
     subprocess.
     """
     _state.reset()
+    _metrics.reset()
+
+
+def get_llm_metrics() -> LLMMetrics:
+    """Return the shared LLM metrics instance (for testing / verify_all reporting)."""
+    return _metrics
+
+
+def record_llm_call(tokens: int = 0) -> None:
+    """Record a successful LLM call."""
+    _metrics.calls += 1
+    _metrics.tokens += tokens
+
+
+def record_llm_429() -> None:
+    """Record an LLM rate-limit (429) event."""
+    _metrics.rate_limited_count += 1
+
+
+def record_llm_fallback() -> None:
+    """Record an LLM fallback to the fallback model."""
+    _metrics.fallback_count += 1
+
+
+def record_llm_downgrade() -> None:
+    """Record an LLM schema downgrade (json_schema -> json_object)."""
+    _metrics.schema_downgrade_count += 1
+
+
+def record_llm_cache_hit() -> None:
+    """Record an LLM schema-downgrade cache hit."""
+    _metrics.cache_hits += 1
 
 
 def _get_semaphore() -> asyncio.Semaphore:
@@ -493,6 +565,7 @@ async def _call_once_with_retries(
             and schema_name is not None
             and _is_downgraded(model, schema_name)
         ):
+            record_llm_cache_hit()
             logger.info(
                 "Using cached json_object downgrade for model=%s schema=%s",
                 model,
@@ -558,6 +631,7 @@ async def _call_once_with_retries(
                     )
                     if schema_name is not None:
                         _mark_downgraded(model, schema_name)
+                        record_llm_downgrade()
                     active_format = {"type": "json_object"}
                     attempts -= 1
                     total_attempts = max(total_attempts, attempts + 1)
@@ -640,6 +714,7 @@ async def _call_once_with_retries(
                     )
                     if schema_name is not None:
                         _mark_downgraded(model, schema_name)
+                        record_llm_downgrade()
                     active_format = {"type": "json_object"}
                     attempts -= 1
                     total_attempts = max(total_attempts, attempts + 1)
@@ -664,6 +739,7 @@ async def _call_once_with_retries(
                 raise LLMResponseError(f"LLM API error ({exc.status_code}): {exc}") from exc
 
     if isinstance(last_exc, RateLimitError):
+        record_llm_429()
         raise LLMRateLimited(
             f"LLM rate limited after {attempts} attempts: {last_exc}",
             retry_after=_extract_retry_after(last_exc),
@@ -710,6 +786,8 @@ async def _run_with_fallback(
         )
         total_attempts += attempts
         latency_ms = int((time.monotonic() - start) * 1000)
+        # Record metrics
+        record_llm_call(usage["total_tokens"])
         logger.info(
             "LLM call completed model=%s latency_ms=%d attempts=%d "
             "prompt_tokens=%d completion_tokens=%d total_tokens=%d",
@@ -791,6 +869,9 @@ async def _run_with_fallback(
             schema_name=schema_name,
         )
         total_attempts += fb_attempts
+        # Record fallback
+        record_llm_fallback()
+        record_llm_call(usage["total_tokens"])
         latency_ms = int((time.monotonic() - start) * 1000)
         logger.info(
             "LLM fallback completed model=%s latency_ms=%d attempts=%d "

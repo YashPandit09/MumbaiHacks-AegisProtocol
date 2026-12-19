@@ -60,7 +60,7 @@ def _build_strict(schema: type) -> dict:
     return llm_client._build_json_schema_format(schema)
 
 
-def _probe_once(model: str, response_format: dict, prompt: str):
+async def _probe_once(model: str, response_format: dict, prompt: str):
     """Send a single completion with strict json_schema.
 
     Returns (ok, message_or_content).
