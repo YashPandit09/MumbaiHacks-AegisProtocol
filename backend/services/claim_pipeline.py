@@ -39,7 +39,7 @@ from backend.services.source_quality import (
     filter_and_rank_sources,
     max_sources_in_judge,
     snippet_max_chars,
-    is_denylisted,
+    classify_tier,
 )
 
 logger = logging.getLogger(__name__)
@@ -402,6 +402,12 @@ async def verify_claim_grounded(claim_text: str) -> Dict[str, Any]:
         if cit.relevance == "low":
             logger.info("Dropping low-relevance evidence source_id=%s", cit.source_id)
             continue
+        # A source may only be stored as supporting/refuting if it supports the
+        # claim as stated AND is high/medium relevance; otherwise force neutral.
+        if cit.stance in ("supporting", "refuting") and (
+            not cit.supports_claim_as_stated or cit.relevance == "low"
+        ):
+            cit.stance = "neutral"
         src = source_map.get(cit.source_id)
         if src is None:
             logger.info("Dropping hallucinated evidence source_id=%s", cit.source_id)
@@ -416,6 +422,7 @@ async def verify_claim_grounded(claim_text: str) -> Dict[str, Any]:
                 "summary": cit.summary,
                 "relevance": cit.relevance,
                 "supports_claim_as_stated": cit.supports_claim_as_stated,
+                "tier": classify_tier(src.domain),
             }
         )
 
@@ -427,7 +434,7 @@ async def verify_claim_grounded(claim_text: str) -> Dict[str, Any]:
 
     distinct_domains = len({e["domain"] for e in validated_evidence})
     all_tier3 = all(
-        is_denylisted(getattr(source_map.get(e["source_id"]), "domain", ""))
+        classify_tier(getattr(source_map.get(e["source_id"]), "domain", "")) == 3
         for e in validated_evidence
     ) if validated_evidence else False
 
@@ -438,6 +445,19 @@ async def verify_claim_grounded(claim_text: str) -> Dict[str, Any]:
         all_tier3,
         settings.DEMO_MODE,
     )
+
+    # If confidence was capped because only tier-3 (unvetted) sources were
+    # available, say so in the explanation.
+    if (
+        all_tier3
+        and len(retrieved) >= 2
+        and raw_confidence > confidence
+        and not settings.DEMO_MODE
+    ):
+        explanation = (
+            explanation.rstrip()
+            + " Sources are unvetted (tier-3 only), so confidence is capped."
+        )
 
     if len(retrieved) < 2 and not settings.DEMO_MODE:
         verdict = "Unverified"

@@ -209,6 +209,16 @@
               cardDiv.appendChild(stanceSpan);
             }
 
+            if (ev.tier) {
+              const tierSpan = document.createElement('span');
+              tierSpan.className = 'badge';
+              tierSpan.style.marginBottom = '0.5rem';
+              tierSpan.style.fontSize = '0.75rem';
+              tierSpan.style.opacity = '0.8';
+              tierSpan.textContent = 'Tier ' + String(ev.tier) + ' source';
+              cardDiv.appendChild(tierSpan);
+            }
+
             const sumP = document.createElement('p');
             sumP.style.cssText = 'margin: 0.25rem 0 0 0; color: var(--text-primary); font-weight: 500;';
             sumP.textContent = ev.summary || ev.text || `Evidence item ${i + 1}`;

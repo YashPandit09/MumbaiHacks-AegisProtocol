@@ -55,6 +55,8 @@ def _load_source_quality_data() -> dict[str, Any]:
 _SOURCE_QUALITY_DATA = _load_source_quality_data()
 _TIER1_DOMAINS = set(d.lower() for d in _SOURCE_QUALITY_DATA.get("tier1_domains", []))
 _TIER1_TLDS = tuple(t.lower() for t in _SOURCE_QUALITY_DATA.get("tier1_tlds", []))
+_TIER2_DOMAINS = set(d.lower() for d in _SOURCE_QUALITY_DATA.get("tier2_domains", []))
+_TRUSTED_NEWS_DOMAINS = set(d.lower() for d in _SOURCE_QUALITY_DATA.get("trusted_news_domains", []))
 
 
 def _parse_denylist() -> set[str]:
@@ -101,12 +103,15 @@ def classify_tier(domain: str, denylisted: bool = False) -> int:
             return 1
 
     # Tier 1: trusted news domains from settings
-    if domain in _parse_trusted_news():
+    if domain in _TRUSTED_NEWS_DOMAINS:
         return 1
 
-    # Tier 2: common news indicators (has "news" in domain, or known news patterns)
-    # Tier 3: everything else
-    return 2 if _looks_like_news(domain) else 3
+    # Tier 2: configured tier-2 domains (established news / fact-checkers)
+    if domain in _TIER2_DOMAINS:
+        return 2
+
+    # Tier 3: everything else (unknown / unvetted)
+    return 3
 
 
 def _looks_like_news(domain: str) -> bool:

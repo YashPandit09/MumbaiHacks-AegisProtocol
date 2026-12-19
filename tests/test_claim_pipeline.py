@@ -242,6 +242,7 @@ async def test_full_claim_flow_completed_and_failed(monkeypatch):
                     "title": "One",
                     "stance": "refuting",
                     "summary": "Summary 1",
+                    "tier": 2,
                 },
                 {
                     "source_url": "https://two.example/b",
@@ -249,6 +250,7 @@ async def test_full_claim_flow_completed_and_failed(monkeypatch):
                     "title": "Two",
                     "stance": "refuting",
                     "summary": "Summary 2",
+                    "tier": 2,
                 },
             ],
         }
@@ -476,6 +478,7 @@ async def test_claim_response_explanation_only_no_reasoning_key(monkeypatch):
                     "title": "One",
                     "stance": "refuting",
                     "summary": "Summary 1",
+                    "tier": 2,
                 },
                 {
                     "source_url": "https://two.example/b",
@@ -483,6 +486,7 @@ async def test_claim_response_explanation_only_no_reasoning_key(monkeypatch):
                     "title": "Two",
                     "stance": "refuting",
                     "summary": "Summary 2",
+                    "tier": 2,
                 },
             ],
         }

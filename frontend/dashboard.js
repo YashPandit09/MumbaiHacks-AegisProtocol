@@ -280,6 +280,14 @@ function buildCard(item) {
             a.target = "_blank";
             a.rel = "noopener noreferrer";
             a.textContent = ev.title || ev.domain || ev.source_url || ev.url;
+            if (ev.tier) {
+              const tierSpan = document.createElement("span");
+              tierSpan.style.fontSize = "0.7rem";
+              tierSpan.style.opacity = "0.7";
+              tierSpan.style.marginRight = "0.4rem";
+              tierSpan.textContent = "[Tier " + String(ev.tier) + "] ";
+              li.insertBefore(tierSpan, a);
+            }
             li.appendChild(a);
             ul.appendChild(li);
           });

@@ -84,6 +84,7 @@ async def _process_claim_pipeline(claim_id: str) -> None:
             "title": ev.get("title") or "",
             "summary": ev.get("summary") or "",
             "stance": ev.get("stance") or "neutral",
+            "tier": ev.get("tier"),
         }
         for ev in result.get("evidence", [])
         if ev.get("summary") or ev.get("source_url")

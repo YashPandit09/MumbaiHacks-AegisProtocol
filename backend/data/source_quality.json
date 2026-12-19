@@ -50,5 +50,18 @@
     "politifact.com",
     "snopes.com",
     "factcheck.org"
+  ],
+  "tier2_domains": [
+    "cbsnews.com",
+    "economictimes.indiatimes.com",
+    "cnbctv18.com",
+    "thehindu.com",
+    "indianexpress.com",
+    "hindustantimes.com",
+    "ndtv.com",
+    "timesofindia.indiatimes.com",
+    "livemint.com",
+    "business-standard.com",
+    "leadstories.com"
   ]
 }
