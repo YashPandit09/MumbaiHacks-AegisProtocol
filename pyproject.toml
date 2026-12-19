@@ -13,6 +13,9 @@ select = [
     "E9",  # syntax errors
     "B006",  # mutable default argument
     "B008",  # boolean positional argument in function call
+    "RUF006",  # asyncio call that should be awaited (catches unawaited coroutines)
+    "ASYNC100",  # no await in async function
+    "ASYNC240",  # async functions should not perform blocking os operations
 ]
 ignore = []
 

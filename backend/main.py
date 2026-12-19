@@ -92,7 +92,10 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             logger.warning("[Aegis] Dashboard cache warm-up failed (non-fatal): %s", e)
 
-    asyncio.create_task(_warm_dashboard_cache())
+    # Schedule dashboard cache warm-up in the background
+    app.state._dashboard_warm_task = asyncio.create_task(
+        _warm_dashboard_cache()
+    )
 
     logger.info("=" * 60)
 

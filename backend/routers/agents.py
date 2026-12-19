@@ -191,7 +191,7 @@ async def analyze_stock_live(request: ScoutAnalyzeRequest):
         )
 
         # Get company name from yfinance (stem fallback), used for news query
-        company_name = _get_company_name_cached(request.ticker)
+        company_name = await _get_company_name_cached(request.ticker)
         logger.info(f"[DEBUG] Ticker: {request.ticker} -> Company: {company_name}")
 
         # Fetch news - use scan mode for general news (tolerate missing LLM key

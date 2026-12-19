@@ -354,3 +354,70 @@ async def test_scout_router_demo_200(monkeypatch):
     assert body["stock"]["demo"] is True
     assert body["stock"]["source"] == "synthetic"
     assert body["stock"]["market_data_available"] is False
+
+
+@pytest.mark.asyncio
+async def test_scout_router_company_name_and_news_query(monkeypatch):
+    """E1: Router exercises real code path; company name comes from yfinance,
+    and the news query contains that name. Only yfinance + trending are faked."""
+    from main import app
+    from backend.routers import agents as agents_router
+    from backend.config import get_settings
+
+    monkeypatch.setattr(
+        agents_router,
+        "get_settings",
+        lambda: Settings(LLM_API_KEY="gsk_testkey1234567890"),
+    )
+    get_settings.cache_clear()
+    _patch_yfinance(monkeypatch)
+
+    captured_news = {}
+
+    async def _scan_async(self, asset_name, identifiers=None):
+        captured_news["asset_name"] = asset_name
+        return {
+            "asset_name": asset_name,
+            "sources": {
+                "paparazzi": [],
+                "news": [{"title": f"News about {asset_name}", "link": "https://example.com/1"}],
+                "box_office": {},
+                "fan_wars": [],
+            },
+            "counts": {"paparazzi": 0, "news": 1, "fan_wars": 0},
+        }
+
+    monkeypatch.setattr(agents_router.TrendingAgent, "scan_async", _scan_async)
+
+    client = TestClient(app)
+    resp = client.post("/api/scout/analyze", json={"ticker": "AAPL"})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    # Company name resolved from yfinance info (shortName "Apple Inc.")
+    assert captured_news["asset_name"] == "Apple Inc."
+    # News query uses the resolved company name
+    assert any("Apple" in item["title"] for item in body["news"]["company"])
+
+
+@pytest.mark.asyncio
+async def test_scout_router_demo_projected_loss_sign(monkeypatch):
+    """E1: DEMO.NS trend downtrend has a negative projected_loss sign."""
+    from main import app
+    from backend.routers import agents as agents_router
+    from backend.config import get_settings
+
+    monkeypatch.setattr(
+        agents_router,
+        "get_settings",
+        lambda: Settings(LLM_API_KEY="gsk_testkey1234567890"),
+    )
+    get_settings.cache_clear()
+    _patch_yfinance(monkeypatch)
+    _stub_trending_scan(monkeypatch)
+
+    client = TestClient(app)
+    resp = client.post("/api/scout/analyze", json={"ticker": "DEMO.NS"})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["stock"]["prediction"]["trend"] == "DOWNWARD"
+    assert body["stock"]["prediction"]["projected_loss"] < 0

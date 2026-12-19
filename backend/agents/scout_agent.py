@@ -66,7 +66,7 @@ def _put_in_cache(ticker: str, data: Dict) -> None:
     _market_cache[ticker] = (datetime.now(), data)
 
 
-def _get_company_name_cached(ticker: str) -> Optional[str]:
+async def _get_company_name_cached(ticker: str) -> Optional[str]:
     """Resolve the company name for a ticker from yfinance info.
 
     Results are cached for 1 hour. Falls back to the ticker stem
@@ -94,7 +94,7 @@ def _get_company_name_cached(ticker: str) -> Optional[str]:
         return stem
 
     try:
-        name = asyncio.wait_for(
+        name = await asyncio.wait_for(
             asyncio.to_thread(_lookup), timeout=5.0
         )
     except asyncio.TimeoutError:
@@ -227,6 +227,14 @@ def predict_impact(prices: List[float]) -> Dict:
             trend = "UPWARD"
         else:
             trend = "SIDEWAYS"
+
+        # Ensure projected_loss sign is consistent with the trend direction:
+        # a downward projection must show a negative change, an upward
+        # projection a positive change.
+        if trend == "DOWNWARD" and estimated_change > 0:
+            estimated_change = -abs(estimated_change)
+        elif trend == "UPWARD" and estimated_change < 0:
+            estimated_change = abs(estimated_change)
 
         logger.info(f"Prediction: {trend} trend, projected change: {estimated_change:.2f}%")
 
