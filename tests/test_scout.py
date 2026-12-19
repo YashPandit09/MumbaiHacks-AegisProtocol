@@ -204,12 +204,66 @@ def test_fetch_stock_data_mocked(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# Router-level tests: TickerNotFound -> 404, MarketDataUnavailable -> 503
+# Router-level tests: exercise the REAL analyze_stock_live code path.
+#
+# Only yfinance (yf.Ticker) is faked; ScoutAgent.process_task and the router
+# function itself run for real. TrendingAgent.scan_async is stubbed so the test
+# stays hermetic (no real Apify/RSS network).
 # ---------------------------------------------------------------------------
 
+import pandas as pd  # noqa: E402
+
+
+class _FakeTicker:
+    """Fake yfinance Ticker used by backend.agents.scout_agent.yf.Ticker."""
+
+    def __init__(self, symbol):
+        self.symbol = symbol
+
+    @property
+    def info(self):
+        if self.symbol == "AAPL":
+            return {"shortName": "Apple Inc."}
+        if self.symbol == "MSFT":
+            return {"longName": "Microsoft Corporation"}
+        return {}
+
+    def history(self, period="1d", interval="1m"):
+        # Return a DataFrame with a "Close" column, matching yfinance shape.
+        if self.symbol == "NODATA.XYZ":
+            return pd.DataFrame({"Close": pd.Series(dtype="float64")})
+        return pd.DataFrame({"Close": [100.0, 101.0, 102.0, 103.0, 104.0]})
+
+
+def _patch_yfinance(monkeypatch, symbol_map=None):
+    """Replace yf.Ticker used by scout_agent with _FakeTicker."""
+    import backend.agents.scout_agent as sa
+
+    monkeypatch.setattr(sa.yf, "Ticker", _FakeTicker)
+
+
+def _stub_trending_scan(monkeypatch):
+    """Stub TrendingAgent.scan_async so no real Apify/RSS network is used."""
+    import backend.routers.agents as ar
+
+    async def _scan_async(self, asset_name, identifiers=None):
+        return {
+            "asset_name": asset_name,
+            "sources": {
+                "paparazzi": [],
+                "news": [{"title": f"News about {asset_name}", "link": "https://example.com/1"}],
+                "box_office": {},
+                "fan_wars": [],
+            },
+            "counts": {"paparazzi": 0, "news": 1, "fan_wars": 0},
+        }
+
+    monkeypatch.setattr(ar.TrendingAgent, "scan_async", _scan_async)
+
+
 @pytest.mark.asyncio
-async def test_scout_router_ticker_not_found_404(monkeypatch):
-    """C2: Unknown ticker -> HTTP 404 {"code": "ticker_not_found"}."""
+async def test_scout_router_normal_ticker_200(monkeypatch):
+    """Real router path: valid ticker with data -> HTTP 200."""
     from main import app
     from backend.routers import agents as agents_router
     from backend.config import get_settings
@@ -220,23 +274,44 @@ async def test_scout_router_ticker_not_found_404(monkeypatch):
         lambda: Settings(LLM_API_KEY="gsk_testkey1234567890"),
     )
     get_settings.cache_clear()
+    _patch_yfinance(monkeypatch)
+    _stub_trending_scan(monkeypatch)
 
-    async def raise_ticker_not_found(self, task):
-        raise TickerNotFound("no price data")
+    client = TestClient(app)
+    resp = client.post("/api/scout/analyze", json={"ticker": "AAPL"})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["ticker"] == "AAPL"
+    assert body["stock"]["status"] == "completed"
+    assert body["stock"]["market_data_available"] is True
+    assert body["news"]["company"][0]["title"].startswith("News about")
+
+
+@pytest.mark.asyncio
+async def test_scout_router_ticker_not_found_404(monkeypatch):
+    """C2: Invalid ticker format -> HTTP 404 {"code": "ticker_not_found"}."""
+    from main import app
+    from backend.routers import agents as agents_router
+    from backend.config import get_settings
 
     monkeypatch.setattr(
-        "backend.agents.scout_agent.ScoutAgent.process_task",
-        raise_ticker_not_found,
+        agents_router,
+        "get_settings",
+        lambda: Settings(LLM_API_KEY="gsk_testkey1234567890"),
     )
+    get_settings.cache_clear()
+    _patch_yfinance(monkeypatch)
+    _stub_trending_scan(monkeypatch)
+
     client = TestClient(app)
-    resp = client.post("/api/scout/analyze", json={"ticker": "ZZZZ.ZZ"})
-    assert resp.status_code == 404
+    resp = client.post("/api/scout/analyze", json={"ticker": "invalid ticker"})
+    assert resp.status_code == 404, resp.text
     assert resp.json()["detail"]["code"] == "ticker_not_found"
 
 
 @pytest.mark.asyncio
 async def test_scout_router_market_data_unavailable_503(monkeypatch):
-    """C2: Yahoo/network failure -> HTTP 503 {"code": "market_data_unavailable"}."""
+    """C2: Ticker with no market data -> HTTP 503 {"code": "market_data_unavailable"}."""
     from main import app
     from backend.routers import agents as agents_router
     from backend.config import get_settings
@@ -247,15 +322,36 @@ async def test_scout_router_market_data_unavailable_503(monkeypatch):
         lambda: Settings(LLM_API_KEY="gsk_testkey1234567890"),
     )
     get_settings.cache_clear()
+    _patch_yfinance(monkeypatch)
+    _stub_trending_scan(monkeypatch)
 
-    async def raise_market_data_unavailable(self, task):
-        raise MarketDataUnavailable("network down")
+    client = TestClient(app)
+    resp = client.post("/api/scout/analyze", json={"ticker": "NODATA.XYZ"})
+    assert resp.status_code == 503, resp.text
+    assert resp.json()["detail"]["code"] == "market_data_unavailable"
+
+
+@pytest.mark.asyncio
+async def test_scout_router_demo_200(monkeypatch):
+    """DEMO.NS -> HTTP 200 with demo=true, source=synthetic (no yfinance call)."""
+    from main import app
+    from backend.routers import agents as agents_router
+    from backend.config import get_settings
 
     monkeypatch.setattr(
-        "backend.agents.scout_agent.ScoutAgent.process_task",
-        raise_market_data_unavailable,
+        agents_router,
+        "get_settings",
+        lambda: Settings(LLM_API_KEY="gsk_testkey1234567890"),
     )
+    get_settings.cache_clear()
+    _patch_yfinance(monkeypatch)
+    _stub_trending_scan(monkeypatch)
+
     client = TestClient(app)
-    resp = client.post("/api/scout/analyze", json={"ticker": "AAPL"})
-    assert resp.status_code == 503
-    assert resp.json()["detail"]["code"] == "market_data_unavailable"
+    resp = client.post("/api/scout/analyze", json={"ticker": "DEMO.NS"})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["ticker"] == "DEMO.NS"
+    assert body["stock"]["demo"] is True
+    assert body["stock"]["source"] == "synthetic"
+    assert body["stock"]["market_data_available"] is False

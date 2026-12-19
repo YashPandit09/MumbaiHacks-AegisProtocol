@@ -20,6 +20,7 @@ from backend.agents.scout_agent import (
     ScoutAgent,
     MarketDataUnavailable,
     TickerNotFound,
+    _get_company_name_cached,
 )
 from backend.agents.trending_agent import TrendingAgent
 from backend.agents.personal_agent import process_personal_watch_async
@@ -190,7 +191,7 @@ async def analyze_stock_live(request: ScoutAnalyzeRequest):
         )
 
         # Get company name from yfinance (stem fallback), used for news query
-        company_name = scout_agent._get_company_name_cached(request.ticker)
+        company_name = _get_company_name_cached(request.ticker)
         logger.info(f"[DEBUG] Ticker: {request.ticker} -> Company: {company_name}")
 
         # Fetch news - use scan mode for general news (tolerate missing LLM key
