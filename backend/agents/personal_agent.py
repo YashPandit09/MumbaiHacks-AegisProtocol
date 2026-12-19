@@ -7,8 +7,9 @@ Detects impersonation, doxxing, and smear campaigns.
 
 import asyncio
 import logging
+from datetime import timedelta
 from typing import Dict, List, Any, Optional
-from duckduckgo_search import DDGS
+from ddgs import DDGS
 from apify_client import ApifyClient
 
 from backend.config import get_settings
@@ -119,7 +120,7 @@ class PersonalWatchAgent:
                     "maxTweets": max_results,
                     "includeSearchTerms": True
                 },
-                timeout_secs=120
+                run_timeout=timedelta(seconds=120),
             )
             
             if not run or run.get("status") != "SUCCEEDED":
@@ -162,10 +163,37 @@ class PersonalWatchAgent:
 
         logger.info(f"🔍 Starting Personal Watch scan for: {vip_name}")
 
-        web_mentions = await asyncio.to_thread(self.search_web_mentions, vip_name)
-        twitter_mentions = await asyncio.to_thread(
-            self.search_social_mentions, vip_name, twitter_handle
-        )
+        web_mentions: List[Dict[str, Any]] = []
+        twitter_mentions: List[Dict[str, Any]] = []
+        source_status: Dict[str, str] = {}
+
+        # web (duckduckgo)
+        try:
+            web_mentions = await asyncio.to_thread(
+                self.search_web_mentions, vip_name
+            )
+            source_status["web"] = (
+                "ok" if web_mentions else "failed: no items returned"
+            )
+        except Exception as exc:  # noqa: BLE001
+            source_status["web"] = f"failed: {type(exc).__name__}"
+            web_mentions = []
+
+        # twitter (Apify)
+        if not self.apify_client:
+            source_status["twitter"] = "skipped: not configured"
+        else:
+            try:
+                twitter_mentions = await asyncio.to_thread(
+                    self.search_social_mentions, vip_name, twitter_handle
+                )
+                source_status["twitter"] = (
+                    "ok" if twitter_mentions else "failed: no items returned"
+                )
+            except Exception as exc:  # noqa: BLE001
+                source_status["twitter"] = f"failed: {type(exc).__name__}"
+                twitter_mentions = []
+
         all_mentions = web_mentions + twitter_mentions
 
         analyzed_threats: List[Dict[str, Any]] = []
@@ -201,6 +229,7 @@ class PersonalWatchAgent:
             "total_mentions": len(all_mentions),
             "web_mentions": len(web_mentions),
             "twitter_mentions": len(twitter_mentions),
+            "source_status": source_status,
             "mentions": all_mentions,
             "threats": analyzed_threats,
             "high_risk_count": len(high_risk_threats),

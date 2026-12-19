@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import timedelta
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote_plus
 
@@ -67,7 +68,7 @@ class TrendingAgent:
                     "resultsType": "posts",
                     "resultsLimit": 15,
                 },
-                timeout_secs=timeout_seconds
+                run_timeout=timedelta(seconds=timeout_seconds),
             )
             
             if not run:
@@ -82,7 +83,7 @@ class TrendingAgent:
             if status not in ["SUCCEEDED", "FAILED", "ABORTED"]:
                 logger.info("Waiting for Apify run to complete...")
                 try:
-                    run = self.client.run(run_id).wait_for_finish(timeout_secs=timeout_seconds)
+                    run = self.client.run(run_id).wait_for_finish(wait_duration=timedelta(seconds=timeout_seconds))
                     status = run.get("status", "unknown")
                 except Exception as wait_error:
                     logger.error(f"Error waiting for run completion: {wait_error}")
@@ -247,18 +248,68 @@ class TrendingAgent:
         hashtag = identifiers.get("hashtag")
         check_box_office = identifiers.get("box_office", False)
 
-        paparazzi_items = (
-            await asyncio.to_thread(self.fetch_paparazzi, instagram_url)
-            if instagram_url
-            else []
-        )
-        news_items = await asyncio.to_thread(self.fetch_news, asset_name)
-        box_office_data = self.fetch_box_office(asset_name) if check_box_office else {}
-        fan_war_tweets = (
-            await asyncio.to_thread(self.fetch_fan_wars, hashtag)
-            if hashtag
-            else []
-        )
+        paparazzi_items: List[Dict[str, Any]] = []
+        news_items: List[Dict[str, Any]] = []
+        box_office_data: Dict[str, Any] = {}
+        fan_war_tweets: List[Dict[str, Any]] = []
+        source_status: Dict[str, str] = {}
+
+        # paparazzi (Instagram via Apify)
+        if not instagram_url:
+            source_status["instagram"] = "skipped: not configured"
+        elif not self.client:
+            source_status["instagram"] = "skipped: not configured"
+        else:
+            try:
+                paparazzi_items = await asyncio.to_thread(
+                    self.fetch_paparazzi, instagram_url
+                )
+                source_status["instagram"] = (
+                    "ok" if paparazzi_items else "failed: no items returned"
+                )
+            except Exception as exc:  # noqa: BLE001
+                source_status["instagram"] = f"failed: {type(exc).__name__}"
+                paparazzi_items = []
+
+        # news (web via Google News RSS)
+        try:
+            news_items = await asyncio.to_thread(self.fetch_news, asset_name)
+            source_status["web"] = (
+                "ok" if news_items else "failed: no items returned"
+            )
+        except Exception as exc:  # noqa: BLE001
+            source_status["web"] = f"failed: {type(exc).__name__}"
+            news_items = []
+
+        # box_office
+        if not check_box_office:
+            source_status["box_office"] = "skipped: not requested"
+        else:
+            try:
+                box_office_data = self.fetch_box_office(asset_name)
+                source_status["box_office"] = (
+                    "ok" if box_office_data else "failed: no data"
+                )
+            except Exception as exc:  # noqa: BLE001
+                source_status["box_office"] = f"failed: {type(exc).__name__}"
+                box_office_data = {}
+
+        # fan_wars (Twitter/X via Apify)
+        if not hashtag:
+            source_status["twitter"] = "skipped: not configured"
+        elif not self.client:
+            source_status["twitter"] = "skipped: not configured"
+        else:
+            try:
+                fan_war_tweets = await asyncio.to_thread(
+                    self.fetch_fan_wars, hashtag
+                )
+                source_status["twitter"] = (
+                    "ok" if fan_war_tweets else "failed: no items returned"
+                )
+            except Exception as exc:  # noqa: BLE001
+                source_status["twitter"] = f"failed: {type(exc).__name__}"
+                fan_war_tweets = []
 
         analysis_queue: List[str] = []
         for item in news_items:
@@ -288,6 +339,7 @@ class TrendingAgent:
                 "box_office": box_office_data,
                 "fan_wars": fan_war_tweets,
             },
+            "source_status": source_status,
             "counts": {
                 "paparazzi": len(paparazzi_items),
                 "news": len(news_items),

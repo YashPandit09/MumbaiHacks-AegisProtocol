@@ -13,5 +13,5 @@ openpyxl>=3.1.2
 requests>=2.31.0
 apify-client
 feedparser>=6.0.10
-duckduckgo-search>=4.0.0
+ddgs>=1.0.0
 twilio>=8.0.0

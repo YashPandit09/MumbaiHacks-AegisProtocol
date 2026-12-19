@@ -200,7 +200,7 @@ class DuckDuckGoSearchProvider(SearchProvider):
         self.timeout = timeout
 
     def _search_sync(self, query: str, limit: int) -> List[SearchResult]:
-        from duckduckgo_search import DDGS
+        from ddgs import DDGS
 
         raw: List[SearchResult] = []
         with DDGS() as ddgs:
