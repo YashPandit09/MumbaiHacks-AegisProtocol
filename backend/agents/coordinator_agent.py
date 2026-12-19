@@ -351,7 +351,7 @@ class CoordinatorAgent:
         
         # Check for Sigma Event
         import os as _test_os
-        if _test_os.path.exists("FORCE_CRASH_TEST"):
+        if await asyncio.to_thread(_test_os.path.exists, "FORCE_CRASH_TEST"):
             logger.critical("🧪 FORCE CRASH TEST MODE ACTIVATED!")
             volatility_status = "SIGMA_EVENT"
             stats['z_score'] = -2.5

@@ -55,40 +55,12 @@ def _redact_message(msg: str, n: int = 200) -> str:
     return cleaned
 
 
-def _strip_unsupported(node: Any) -> Any:
-    if isinstance(node, dict):
-        out = {}
-        for k, v in node.items():
-            if k in ("minimum", "maximum", "default", "format", "pattern"):
-                continue
-            out[k] = _strip_unsupported(v)
-        return out
-    if isinstance(node, list):
-        return [_strip_unsupported(item) for item in node]
-    return node
-
-
 def _build_strict(schema: type) -> dict:
-    raw = schema.model_json_schema()
-    strict = llm_client._make_strict_schema(raw)
-    return _strip_unsupported(strict)
+    """Build the exact same provider payload that llm_client.generate_json uses."""
+    return llm_client._build_json_schema_format(schema)
 
 
-def _format_response(schema: type) -> dict:
-    raw_schema = schema.model_json_schema()
-    strict = llm_client._make_strict_schema(raw_schema)
-    strict = _strip_unsupported(strict)
-    return {
-        "type": "json_schema",
-        "json_schema": {
-            "name": schema.__name__,
-            "strict": True,
-            "schema": strict,
-        },
-    }
-
-
-async def _probe_once(model: str, response_format: dict, prompt: str):
+def _probe_once(model: str, response_format: dict, prompt: str):
     """Send a single completion with strict json_schema.
 
     Returns (ok, message_or_content).
@@ -116,16 +88,8 @@ async def _probe_once(model: str, response_format: dict, prompt: str):
             pass
 
 
-def _variant_strict(schema: type) -> dict:
-    return _build_strict(schema)
-
-
-def _variant_no_additional_properties(schema: type) -> dict:
-    schema_dict = _build_strict(schema)
-    return _strip_unsupported(schema_dict)  # already removes additionalProperties
-
-
 def _variant_no_strict(schema: type) -> dict:
+    """Same provider payload as llm_client, but with strict=False."""
     fmt = _build_strict(schema)
     fmt["json_schema"]["strict"] = False
     return fmt
@@ -133,13 +97,14 @@ def _variant_no_strict(schema: type) -> dict:
 
 def _variant_without_property(schema: type, prop: str) -> dict:
     fmt = _build_strict(schema)
-    props = fmt["json_schema"]["schema"].get("properties", {})
-    required = fmt["json_schema"]["schema"].get("required", [])
+    schema_dict = fmt["json_schema"]["schema"]
+    props = schema_dict.get("properties", {})
+    required = schema_dict.get("required", [])
     props.pop(prop, None)
     if prop in required:
         required.remove(prop)
-    fmt["json_schema"]["schema"]["properties"] = props
-    fmt["json_schema"]["schema"]["required"] = required
+    schema_dict["properties"] = props
+    schema_dict["required"] = required
     return fmt
 
 

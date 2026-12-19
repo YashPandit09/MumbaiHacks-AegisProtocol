@@ -731,3 +731,104 @@ async def test_b5_per_loop_semaphore_two_event_loops(monkeypatch, fake_llm_facto
     assert results == ["True", "True"]
     llm_client.reset_llm_state()
 
+
+# ---------------------------------------------------------------------------
+# E2: strict json schema helper + capability table tests
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_get_effective_json_mode_returns_json_object_for_capability_model(
+    monkeypatch,
+):
+    """E2b: get_effective_json_mode returns "json_object" for models mapped in
+    llm_capabilities.json (e.g. openai/gpt-oss-120b), even when
+    LLM_JSON_MODE=json_schema is configured."""
+    monkeypatch.setattr(
+        llm_client,
+        "get_settings",
+        lambda: Settings(
+            LLM_API_KEY="gsk_testkey1234567890",
+            LLM_MODEL="openai/gpt-oss-120b",
+            LLM_JSON_MODE="json_schema",
+        ),
+    )
+    llm_client.reset_llm_state()
+    assert llm_client.get_effective_json_mode("openai/gpt-oss-120b") == "json_object"
+    # Unknown models fall back to LLM_JSON_MODE
+    assert (
+        llm_client.get_effective_json_mode("openai/gpt-oss-20b")
+        == "json_schema"
+    )
+    llm_client.reset_llm_state()
+
+
+@pytest.mark.asyncio
+async def test_to_strict_json_schema_recursive():
+    """E2: to_strict_json_schema produces a fully strict schema: every object
+    node (top level, $defs, properties, items, anyOf/oneOf/allOf) has
+    additionalProperties:false and required == list(properties)."""
+    from backend.services.claim_pipeline import JudgeVerdictSchema
+
+    strict = llm_client.to_strict_json_schema(JudgeVerdictSchema)
+    schema = strict
+
+    def check_obj(node: dict, path: str = "root"):
+        assert node.get("type") == "object", f"{path}: type is not object"
+        assert node.get("additionalProperties") is False, (
+            f"{path}: additionalProperties is not false"
+        )
+        props = node.get("properties", {})
+        required = node.get("required", [])
+        assert set(required) == set(props.keys()), (
+            f"{path}: required={sorted(required)} != properties={sorted(props.keys())}"
+        )
+        for prop_name, prop_node in props.items():
+            if prop_node.get("type") == "object" or "properties" in prop_node:
+                check_obj(prop_node, f"{path}.{prop_name}")
+
+    check_obj(schema)
+
+
+@pytest.mark.asyncio
+async def test_capability_table_prevents_json_schema_request(
+    monkeypatch, fake_llm_factory
+):
+    """E2b: with llm_capabilities.json mapping gpt-oss-120b to json_object,
+    generate_json sends NO json_schema request at all (no wasted 400)."""
+    json_schema_requests = 0
+
+    async def count_schema_requests(**kwargs):
+        nonlocal json_schema_requests
+        rf = kwargs.get("response_format", {})
+        if rf.get("type") == "json_schema":
+            json_schema_requests += 1
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(
+                content=json.dumps({"verdict": "True", "score": 0.9})
+            ))],
+            usage=None,
+        )
+
+    monkeypatch.setattr(
+        llm_client,
+        "get_settings",
+        lambda: Settings(
+            LLM_API_KEY="gsk_testkey1234567890",
+            LLM_MODEL="openai/gpt-oss-120b",
+            LLM_JSON_MODE="json_schema",
+            LLM_MAX_RETRIES=0,
+        ),
+    )
+    llm_client.reset_llm_state()
+
+    fake = fake_llm_factory([])
+    fake.chat.completions.create = count_schema_requests
+
+    await llm_client.generate_json("check", SampleOut, client=fake)
+    assert json_schema_requests == 0, (
+        f"Expected 0 json_schema requests (capability table maps to json_object), "
+        f"got {json_schema_requests}"
+    )
+    llm_client.reset_llm_state()
+
