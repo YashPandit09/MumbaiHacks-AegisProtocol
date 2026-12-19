@@ -270,30 +270,52 @@ def _normalize_queries(queries: List[str], claim_text: str) -> List[str]:
 def _apply_confidence_caps(
     confidence: float,
     retrieved_count: int,
-    distinct_domains: int,
-    all_tier3: bool,
+    verdict: str,
+    validated_evidence: List[Dict[str, Any]],
     demo_mode: bool,
 ) -> float:
-    """Apply confidence caps per A5.
+    """Apply confidence caps per A5 and A4.
 
-    final = min(model_confidence, cap):
+    Base caps:
       - 0.5 if < 2 sources
       - 0.75 if only 1 distinct domain or only tier-3 sources
       - 0.9 if < 3 distinct domains
       - 0.97 otherwise
     Never 0.99.
+
+    Additional A4 caps:
+      - 0.6 if zero vetted sources agree with the verdict
+      - 0.85 unless at least TWO distinct tier-1/tier-2 domains have a
+        stance consistent with the verdict (supports for True, contradicts
+        for False, either for Misleading)
     """
     if demo_mode:
         return min(confidence, 0.97)
 
     if retrieved_count < 2:
         cap = 0.5
-    elif distinct_domains < 2 or all_tier3:
-        cap = 0.75
-    elif distinct_domains < 3:
-        cap = 0.9
     else:
         cap = 0.97
+
+    # Count agreeing vetted sources (tier 1 or 2 with stance consistent with verdict)
+    agreeing_tier12 = 0
+    for ev in validated_evidence:
+        tier = ev.get("tier", 3)
+        stance = ev.get("stance", "neutral")
+        if tier in (1, 2):
+            if verdict == "True" and stance == "supporting":
+                agreeing_tier12 += 1
+            elif verdict == "False" and stance == "refuting":
+                agreeing_tier12 += 1
+            elif verdict == "Misleading" and stance in ("supporting", "refuting"):
+                agreeing_tier12 += 1
+
+    # Cap at 0.6 if zero vetted sources agree
+    if agreeing_tier12 == 0:
+        cap = min(cap, 0.6)
+    # Cap at 0.85 unless >= 2 distinct tier-1/tier-2 domains agree
+    elif agreeing_tier12 < 2:
+        cap = min(cap, 0.85)
 
     return min(confidence, cap)
 
@@ -466,31 +488,32 @@ async def verify_claim_grounded(claim_text: str) -> Dict[str, Any]:
     explanation = judge.explanation
     grounded = bool(search_available and len(retrieved) > 0)
 
-    distinct_domains = len({e["domain"] for e in validated_evidence})
-    all_tier3 = all(
-        classify_tier(getattr(source_map.get(e["source_id"]), "domain", "")) == 3
-        for e in validated_evidence
-    ) if validated_evidence else False
+    confidence = _apply_confidence_caps(
+        raw_confidence,
+        len(retrieved),
+        verdict,
+        validated_evidence,
+        settings.DEMO_MODE,
+    )
 
     confidence = _apply_confidence_caps(
         raw_confidence,
         len(retrieved),
-        distinct_domains,
-        all_tier3,
+        verdict,
+        validated_evidence,
         settings.DEMO_MODE,
     )
 
-    # If confidence was capped because only tier-3 (unvetted) sources were
-    # available, say so in the explanation.
+    # If confidence was capped because no vetted sources agree with the verdict,
+    # say so in the explanation.
     if (
-        all_tier3
-        and len(retrieved) >= 2
+        len(retrieved) >= 2
         and raw_confidence > confidence
         and not settings.DEMO_MODE
     ):
         explanation = (
             explanation.rstrip()
-            + " Sources are unvetted (tier-3 only), so confidence is capped."
+            + " Sources are unvetted (no tier-1/tier-2 agreement), so confidence is capped."
         )
 
     if len(retrieved) < 2 and not settings.DEMO_MODE:

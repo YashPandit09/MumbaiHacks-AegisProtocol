@@ -1388,3 +1388,88 @@ def test_a7_set_current_date_override():
     finally:
         claim_pipeline.set_current_date(None)
 
+
+# ---------------------------------------------------------------------------
+# E4: Confidence realism tests
+# ---------------------------------------------------------------------------
+
+
+def test_e4_confidence_cap_less_than_2_sources():
+    """E4: Cap at 0.5 if < 2 sources."""
+    from backend.services.claim_pipeline import _apply_confidence_caps
+
+    # < 2 sources: cap 0.5 regardless of model confidence
+    assert _apply_confidence_caps(0.99, 1, "True", [], False) <= 0.5
+    assert _apply_confidence_caps(0.99, 0, "False", [], False) <= 0.5
+    assert _apply_confidence_caps(0.99, 1, "Unverified", [], False) == 0.5
+
+
+def test_e4_confidence_cap_zero_vetted_agree():
+    """E4: Cap at 0.6 if zero vetted sources agree with the verdict."""
+    from backend.services.claim_pipeline import _apply_confidence_caps
+
+    # 2 sources, both tier-3 (unvetted) -> zero vetted agree -> cap 0.6
+    ev_t3 = [
+        {"stance": "supporting", "tier": 3},
+        {"stance": "supporting", "tier": 3},
+    ]
+    assert _apply_confidence_caps(0.99, 2, "True", ev_t3, False) <= 0.6
+
+    # 2 sources, both stance="neutral" (not supporting/contradicting) -> zero agree
+    ev_neutral = [
+        {"stance": "neutral", "tier": 1},
+        {"stance": "neutral", "tier": 1},
+    ]
+    assert _apply_confidence_caps(0.99, 2, "True", ev_neutral, False) <= 0.6
+
+
+def test_e4_confidence_cap_less_than_2_tier12_agree():
+    """E4: Cap at 0.85 unless >= 2 distinct tier-1/tier-2 domains agree."""
+    from backend.services.claim_pipeline import _apply_confidence_caps
+
+    # Only 1 distinct tier-1/2 domain agrees -> cap 0.85
+    ev_one_t1 = [
+        {"stance": "supporting", "tier": 1},
+        {"stance": "supporting", "tier": 3},
+    ]
+    assert _apply_confidence_caps(0.99, 2, "True", ev_one_t1, False) <= 0.85
+
+    # 2 distinct tier-1/2 domains agree -> no extra cap (cap stays 0.97)
+    ev_two_t1 = [
+        {"stance": "supporting", "tier": 1},
+        {"stance": "supporting", "tier": 2},
+    ]
+    assert _apply_confidence_caps(0.99, 2, "True", ev_two_t1, False) == 0.97
+
+
+def test_e4_confidence_cap_verdict_false_contradicts():
+    """E4: For verdict=False, only stance=refuting counts as agreement."""
+    from backend.services.claim_pipeline import _apply_confidence_caps
+
+    # 2 tier-1 sources both refuting -> agree -> cap 0.97
+    ev_refuting = [
+        {"stance": "refuting", "tier": 1},
+        {"stance": "refuting", "tier": 2},
+    ]
+    assert _apply_confidence_caps(0.99, 2, "False", ev_refuting, False) == 0.97
+
+    # 1 tier-1 refuting + 1 tier-1 supporting -> only 1 agrees -> cap 0.85
+    ev_mixed = [
+        {"stance": "refuting", "tier": 1},
+        {"stance": "supporting", "tier": 1},
+    ]
+    assert _apply_confidence_caps(0.99, 2, "False", ev_mixed, False) <= 0.85
+
+
+def test_e4_confidence_cap_verdict_misleading():
+    """E4: For verdict=Misleading, either supporting or refuting counts."""
+    from backend.services.claim_pipeline import _apply_confidence_caps
+
+    # 2 tier-1 sources, one supporting one refuting -> both agree -> cap 0.97
+    ev_mixed = [
+        {"stance": "supporting", "tier": 1},
+        {"stance": "refuting", "tier": 2},
+    ]
+    assert _apply_confidence_caps(0.99, 2, "Misleading", ev_mixed, False) == 0.97
+
+
