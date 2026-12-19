@@ -1110,7 +1110,22 @@ def main() -> int:
     parser.add_argument("--section", action="append", choices=list(SECTION_RUNNERS.keys()), help="Run specific section(s)")
     parser.add_argument("--live", action="store_true", help="Run live end-to-end Section 5 (requires real API keys)")
     parser.add_argument("--report", type=str, help="Write results to a report file")
+    parser.add_argument(
+        "--judge-variant",
+        choices=["baseline", "structured", "structured_medium"],
+        default="baseline",
+        help="Judge variant: baseline, structured (adds key_facts_in_claim/discrepancies), or structured_medium (structured + higher reasoning effort for judge calls only)",
+    )
+    parser.add_argument(
+        "--verbose",
+        action="store_true",
+        help="Print raw INFO log lines during Section 5 (default: suppressed)",
+    )
     args = parser.parse_args()
+
+    # Apply judge variant for Section 5
+    if args.judge_variant != "baseline":
+        os.environ["JUDGE_VARIANT"] = args.judge_variant
 
     sections_to_run: List[str] = []
     if args.sections:

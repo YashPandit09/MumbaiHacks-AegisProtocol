@@ -671,6 +671,7 @@ async def _run_with_fallback(
     model: Optional[str],
     client: Optional[AsyncOpenAI],
     schema_name: Optional[str] = None,
+    reasoning_effort: Optional[str] = None,
 ) -> tuple[str, str, int, Dict[str, int], Optional[Dict[str, Any]]]:
     """Run primary model with retries, then one-time fallback to LLM_FALLBACK_MODEL."""
     settings = get_settings()
@@ -690,7 +691,7 @@ async def _run_with_fallback(
             temperature=temperature,
             max_tokens=max_tokens,
             response_format=response_format,
-            reasoning_effort=settings.LLM_REASONING_EFFORT,
+            reasoning_effort=reasoning_effort or settings.LLM_REASONING_EFFORT,
             max_retries=settings.LLM_MAX_RETRIES,
             schema_name=schema_name,
         )
@@ -740,7 +741,7 @@ async def _run_with_fallback(
                     temperature=temperature,
                     max_tokens=max_tokens,
                     response_format=response_format,
-                    reasoning_effort=settings.LLM_REASONING_EFFORT,
+                    reasoning_effort=reasoning_effort or settings.LLM_REASONING_EFFORT,
                     max_retries=0,
                     schema_name=schema_name,
                 )
@@ -837,6 +838,8 @@ async def generate_json(
     temperature: float = 0.2,
     max_tokens: int = 2048,
     client: Optional[AsyncOpenAI] = None,
+    reasoning_effort: Optional[str] = None,
+    schema_name: Optional[str] = None,
 ) -> T:
     """Generate a structured JSON response validated against a Pydantic schema.
 
@@ -869,6 +872,7 @@ async def generate_json(
         model=model,
         client=client,
         schema_name=schema.__name__,
+        reasoning_effort=reasoning_effort,
     )
 
     cleaned = _strip_reasoning_and_fences(content)

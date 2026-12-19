@@ -92,6 +92,19 @@ class Settings(BaseSettings):
     MAX_CLAIM_CHARS: int = Field(default=2000)
 
     # ------------------------------------------------------------------
+    # Judge variant (L5): "baseline" (default), "structured" (adds
+    # key_facts_in_claim/discrepancies before verdict), or
+    # "structured_medium" (structured + higher reasoning effort for the judge
+    # call only).
+    # ------------------------------------------------------------------
+    JUDGE_VARIANT: Literal["baseline", "structured", "structured_medium"] = Field(
+        default="baseline"
+    )
+    LLM_JUDGE_REASONING_EFFORT: Literal["low", "medium", "high", "none"] = Field(
+        default="medium"
+    )
+
+    # ------------------------------------------------------------------
     # Search providers
     # ------------------------------------------------------------------
     TAVILY_API_KEY: Optional[SecretStr] = Field(default=None)

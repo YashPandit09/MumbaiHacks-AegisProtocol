@@ -700,7 +700,7 @@ def test_judge_prompt_has_no_leaked_fewshot_claims():
     forbidden = ["RBI", "Reserve Bank", "basis point", "bleach", "Earth orbits"]
     dates = {"utc": "2026-01-01", "ist": "2026-01-01"}
     haystack = (
-        cp.JUDGE_SYSTEM_PROMPT
+        cp._build_judge_system_prompt("baseline")
         + "\n"
         + cp._build_query_prompt("", dates)
         + "\n"
