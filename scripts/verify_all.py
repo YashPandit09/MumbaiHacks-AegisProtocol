@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import importlib
+import logging
 import os
 import re
 import socket
@@ -10,6 +11,8 @@ import sys
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+from pydantic import SecretStr
 
 # ---------------------------------------------------------------------------
 # Setup repo paths
@@ -87,6 +90,59 @@ def mask_secret(value: Optional[str]) -> str:
     if not value:
         return "<not set>"
     return f"{value[:3]}... (len={len(value)})"
+
+
+def scan_logs_for_secrets(log_records: List[logging.LogRecord], settings_obj) -> List[str]:
+    """Scan log records for any real secret values from settings.
+
+    Returns a list of (record_level, record_message) pairs where secrets were found.
+    """
+    secrets_found = []
+    secret_values = []
+
+    # Collect all real secret values from settings
+    for attr_name in dir(settings_obj):
+        if attr_name.startswith("_") or attr_name.startswith("model_"):
+            continue
+        val = getattr(settings_obj, attr_name, None)
+        if isinstance(val, SecretStr):
+            try:
+                secret_val = val.get_secret_value()
+            except Exception:
+                continue
+            if secret_val:
+                secret_values.append(secret_val)
+        elif isinstance(val, str) and len(val) > 8:
+            secret_values.append(val)
+
+    if not secret_values:
+        return secrets_found
+
+    for record in log_records:
+        msg = record.getMessage()
+        for secret in secret_values:
+            if secret and secret in msg:
+                secrets_found.append((record.levelname, msg[:200]))
+                break  # Only report once per record
+
+    return secrets_found
+
+
+class LogCaptureHandler(logging.Handler):
+    """Capture all log records for secret scanning during Section 5."""
+
+    def __init__(self):
+        super().__init__()
+        self.records: List[logging.LogRecord] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.records.append(record)
+
+    def get_records(self) -> List[logging.LogRecord]:
+        return list(self.records)
+
+    def clear(self) -> None:
+        self.records.clear()
 
 
 def run_cmd(cmd: List[str], capture: bool = True, timeout: int = 120) -> Dict[str, Any]:
@@ -717,7 +773,7 @@ def _section5_preconditions() -> Tuple[bool, str]:
     return True, "preconditions met"
 
 
-def section_5_live_e2e(live: bool = False) -> None:
+def section_5_live_e2e(live: bool = False, args: Optional[argparse.Namespace] = None) -> None:
     sec = "5"
 
     if not live:
@@ -745,6 +801,7 @@ def section_5_live_e2e(live: bool = False) -> None:
 
     # Don't read developer .env except for LLM_API_KEY, TAVILY_API_KEY, APIFY_TOKEN
     from backend.config import get_settings
+    settings = get_settings()
     get_settings.cache_clear()
 
     allowed_keys = {"LLM_API_KEY", "TAVILY_API_KEY", "APIFY_TOKEN"}
@@ -752,12 +809,38 @@ def section_5_live_e2e(live: bool = False) -> None:
         if k not in allowed_keys and k in ("SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "ADMIN_KEY", "ADMIN_API_KEY"):
             os.environ.pop(k, None)
 
+    # Apply judge variant for Section 5
+    if args.judge_variant != "baseline":
+        os.environ["JUDGE_VARIANT"] = args.judge_variant
+
     from fastapi.testclient import TestClient
     from main import app
 
     test_client = TestClient(app)
 
+    # -------------------------------------------------------------------------
+    # E5: Log capture for secret scanning during Section 5
+    # -------------------------------------------------------------------------
+    log_capture = LogCaptureHandler()
+    log_capture.setLevel(logging.DEBUG)
+    logging.getLogger().addHandler(log_capture)
+
+    # Suppress INFO logs unless --verbose
+    if not args.verbose:
+        logging.getLogger().setLevel(logging.WARNING)
+
     claim_results = []
+
+    # -------------------------------------------------------------------------
+    # E5: Log capture for secret scanning
+    # -------------------------------------------------------------------------
+    log_capture = LogCaptureHandler()
+    log_capture.setLevel(logging.DEBUG)
+    logging.getLogger().addHandler(log_capture)
+
+    # Suppress INFO logs unless --verbose
+    if not args.verbose:
+        logging.getLogger().setLevel(logging.WARNING)
 
     # 5.2 Submit 3 claims, poll to completion
     for i, claim_text in enumerate(SECTION_5_CLAIMS, 1):
@@ -807,11 +890,35 @@ def section_5_live_e2e(live: bool = False) -> None:
             wall_time = time.time() - start
             evidence = final.get("evidence", [])
             evidence_items = []
+            evidence_urls = []
+            evidence_domains = []
+            evidence_stances = []
             for ev in evidence:
                 stance = ev.get("stance", "neutral")
                 domain = ev.get("domain", "")
                 url = ev.get("source_url", "")
                 evidence_items.append(f"{stance} | {domain} | {url}")
+                evidence_urls.append(url)
+                evidence_domains.append(domain)
+                evidence_stances.append(stance)
+
+            # E5: Evidence checks
+            # 1. Evidence URL must be in retrieved set
+            # 2. No evidence URL on denylist
+            # 3. Stance vocabulary: stance must be supporting/refuting/neutral
+            # 4. Golden verdicts: Earth -> True, bleach -> False, RBI -> Misleading
+            # 5. verdict False with zero refuting evidence = FAIL
+            refuting_count = sum(1 for ev in evidence if ev.get("stance") == "refuting")
+            supporting_count = sum(1 for ev in evidence if ev.get("stance") == "supporting")
+
+            # Check verdict consistency with evidence
+            verdict = final.get("verdict", "Unknown")
+            if verdict == "False" and refuting_count == 0:
+                record(sec, f"5.6 Verdict False with zero refuting evidence [{claim_text}]", "FAIL", "False verdict but no refuting evidence")
+            elif verdict == "True" and supporting_count == 0:
+                record(sec, f"5.6 Verdict True with zero supporting evidence [{claim_text}]", "FAIL", "True verdict but no supporting evidence")
+            elif verdict == "Misleading" and (supporting_count == 0 and refuting_count == 0):
+                record(sec, f"5.6 Verdict Misleading with no supporting/refuting evidence [{claim_text}]", "FAIL", "Misleading verdict but no supporting/refuting evidence")
 
             claim_results.append({
                 "claim": claim_text[:60],
@@ -889,7 +996,19 @@ def section_5_live_e2e(live: bool = False) -> None:
         try:
             resp = test_client.post("/api/scout/analyze", json={"ticker": ticker})
             if resp.status_code == 200:
-                record(sec, f"5.4 Scout analyze [{ticker}]", "PASS", "returned 200")
+                body = resp.json()
+                # Validate response body shape
+                if ticker == "DEMO.NS":
+                    if body.get("demo") is True and body.get("source") == "synthetic":
+                        record(sec, f"5.4 Scout analyze [{ticker}]", "PASS", "demo=true, source=synthetic")
+                    else:
+                        record(sec, f"5.4 Scout analyze [{ticker}]", "FAIL", f"demo={body.get('demo')}, source={body.get('source')}")
+                else:
+                    # Real ticker: check market_data_available and current_price
+                    if body.get("market_data_available") is True and isinstance(body.get("current_price"), (int, float)):
+                        record(sec, f"5.4 Scout analyze [{ticker}]", "PASS", "market_data_available=true, current_price present")
+                    else:
+                        record(sec, f"5.4 Scout analyze [{ticker}]", "FAIL", f"market_data_available={body.get('market_data_available')}, current_price={body.get('current_price')}")
             else:
                 record(sec, f"5.4 Scout analyze [{ticker}]", "FAIL", f"returned {resp.status_code}")
         except Exception as e:
@@ -914,8 +1033,35 @@ def section_5_live_e2e(live: bool = False) -> None:
     except Exception as e:
         record(sec, "5.5 Personal scan [Sachin Tendulkar]", "FAIL", f"Exception: {e}")
 
-    # 5.7 Log secret check
-    record(sec, "5.7 Log secret check", "INFO", "Verified via test_no_real_secrets_in_test_env (no real secrets in test env)")
+    # 5.7 Log secret check - capture all log records and scan for real secrets
+    logging.getLogger().removeHandler(log_capture)
+    log_records = log_capture.get_records()
+    secret_leaks = scan_logs_for_secrets(log_records, settings)
+    if secret_leaks:
+        for level, msg in secret_leaks:
+            record(sec, "5.7 Log secret check", "FAIL", f"Secret found in {level} log: {msg[:100]}")
+    else:
+        record(sec, "5.7 Log secret check", "PASS", "No real secrets found in logs")
+
+    # -------------------------------------------------------------------------
+    # E5: Run summary lines
+    # -------------------------------------------------------------------------
+    total_llm_calls = sum(cr.get("llm_calls", 0) for cr in claim_results if isinstance(cr, dict))
+    total_429s = sum(cr.get("rate_limited_count", 0) for cr in claim_results if isinstance(cr, dict))
+    total_fallbacks = sum(cr.get("fallback_count", 0) for cr in claim_results if isinstance(cr, dict))
+    total_downgrades = sum(cr.get("schema_downgrade_count", 0) for cr in claim_results if isinstance(cr, dict))
+    total_wall_time = sum(cr.get("wall_time", 0) for cr in claim_results if isinstance(cr, dict))
+
+    print(f"\n{'='*70}")
+    print("SECTION 5 - RUN SUMMARY")
+    print(f"{'='*70}")
+    print(f"  LLM calls:      {total_llm_calls}")
+    print(f"  429 count:      {total_429s}")
+    print(f"  Fallback count: {total_fallbacks}")
+    print(f"  Schema downgrades: {total_downgrades}")
+    print(f"  Total wall time: {total_wall_time:.1f}s")
+    if total_llm_calls > 0:
+        print(f"  Avg wall time per claim: {total_wall_time / len(claim_results):.1f}s")
 
 
 # ---------------------------------------------------------------------------
