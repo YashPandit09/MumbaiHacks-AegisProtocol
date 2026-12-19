@@ -168,26 +168,22 @@ class TrendingAgent:
             
         try:
             # 1. Search for the movie on Sacnilk
-            search_url = f"https://www.google.com/search?q=site:sacnilk.com+{quote_plus(movie_name)}+box+office+collection"
-            headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36"}
-            
             # Note: Direct Google scraping is brittle. In production, use a Search API.
-            # For this MVP, we'll try a direct request to Sacnilk if we can guess the URL, 
+            # For this MVP, we'll try a direct request to Sacnilk if we can guess the URL,
             # or just fail gracefully if we can't find it.
-            # Let's try a direct search on Sacnilk if possible, or just return a mock for now 
+            # Let's try a direct search on Sacnilk if possible, or just return a mock for now
             # if we can't easily scrape Google results without getting blocked.
-            
+            #
             # Alternative: Scrape Sacnilk's search or home page?
             # Let's try to hit a likely URL pattern for Sacnilk
-            slug = movie_name.lower().replace(" ", "-")
-            url = f"https://www.sacnilk.com/quicknews/{slug}" 
+            # url = f"https://www.sacnilk.com/quicknews/{slug}"   # guess; not yet wired
             # This is a guess. Sacnilk URLs are tricky.
             
             # For reliability in this demo without a paid Search API:
             # We will return a "Pending" status or mock if we can't reach it.
             # But let's try a generic request.
             
-            if settings.DEMO_MODE:
+            if get_settings().DEMO_MODE:
                 return {
                     "source": "Sacnilk",
                     "status": "demo",

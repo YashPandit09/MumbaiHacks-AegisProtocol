@@ -7,8 +7,6 @@ use `safe_summary()` for presence-only logging.
 """
 
 import logging
-import re
-import uuid
 from contextvars import ContextVar
 from functools import lru_cache
 from typing import List, Literal, Optional

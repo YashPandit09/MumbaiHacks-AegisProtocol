@@ -402,7 +402,6 @@ async def test_b5_429_sets_cooldown_concurrent_call_waits(
     monkeypatch, fake_llm_factory
 ):
     """B5: A 429 sets shared cooldown; a concurrent call waits instead of stampeding."""
-    cooldown_set = []
     sleeps: list[float] = []
 
     async def fake_sleep(delay: float):
@@ -452,12 +451,10 @@ async def test_b5_429_sets_cooldown_concurrent_call_waits(
     assert llm_client._get_cooldown_remaining() > 0, "Cooldown should be set after 429"
 
     # Call 2 should wait for cooldown before attempting
-    start = time.monotonic()
     try:
         await llm_client.generate_json("check", SampleOut, client=fake)
     except llm_client.LLMRateLimited:
         pass  # may still fail if cooldown not enough
-    elapsed = time.monotonic() - start
     # The second call should have waited for cooldown (at least some sleep)
     assert any(s >= 1.0 for s in sleeps), f"Expected a cooldown sleep >=1s, got {sleeps}"
 

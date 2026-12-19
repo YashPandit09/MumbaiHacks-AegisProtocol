@@ -22,7 +22,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import datetime, timezone, timedelta
-from typing import Any, Dict, List, Literal, Optional, Callable
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field
 

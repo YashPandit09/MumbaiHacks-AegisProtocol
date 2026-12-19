@@ -13,7 +13,6 @@ import os
 from types import SimpleNamespace
 from typing import Any, Dict, List
 
-import pytest
 from fastapi.testclient import TestClient
 
 from backend.services import llm_client

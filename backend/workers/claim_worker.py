@@ -16,7 +16,6 @@ import asyncio
 import logging
 import os
 
-from backend.config import get_settings
 from backend.db.database import (
     get_claim_by_id,
     insert_evidence_bulk,

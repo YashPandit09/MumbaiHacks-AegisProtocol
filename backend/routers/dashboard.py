@@ -9,7 +9,7 @@ Endpoints (mounted under /api, no /api prefix here):
 import hashlib
 import logging
 import uuid
-from typing import Dict, Optional
+from typing import Dict
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse
 

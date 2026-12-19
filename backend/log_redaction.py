@@ -8,7 +8,6 @@ Applied to ALL handlers (including uvicorn's) at startup. Redacts:
 
 import logging
 import re
-from typing import Optional
 
 from backend.config import _is_placeholder, get_settings
 

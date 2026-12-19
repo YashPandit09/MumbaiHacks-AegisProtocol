@@ -131,8 +131,6 @@ def filter_and_rank_sources(
     if not sources:
         return sources
 
-    denylist = _parse_denylist()
-
     # Classify each source
     for src in sources:
         domain = src.get("domain", "")

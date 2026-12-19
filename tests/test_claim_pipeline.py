@@ -719,7 +719,6 @@ async def test_explain_claim_prompt_with_malicious_claim(
 
     from backend.agents import research_agent as ra_mod
     from backend.services import claim_pipeline
-    from backend.services.search_client import SearchResult
 
     s = Settings(_env_file=None, LLM_API_KEY="gsk_test1234567890abcdef")
     monkeypatch.setattr(claim_pipeline, "get_settings", lambda: s)
@@ -1368,8 +1367,6 @@ async def test_a7_golden_50bp_vs_50_percent(monkeypatch, fake_llm_factory, fake_
         # Confidence capped (2 sources, 2 domains) -> <= 0.97
         assert res["confidence"] <= 0.97
         # The judge prompt mentions the date
-        judge_prompt = None
-        # Check the captured prompt if available
     finally:
         claim_pipeline.set_current_date(None)
 

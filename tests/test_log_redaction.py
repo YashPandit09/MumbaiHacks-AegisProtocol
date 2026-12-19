@@ -6,7 +6,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import logging
-from unittest.mock import MagicMock
 
 from backend.config import Settings
 from backend.log_redaction import SecretRedactionFilter, _secret_values, install_redaction

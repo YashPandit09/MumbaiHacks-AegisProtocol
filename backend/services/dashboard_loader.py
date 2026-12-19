@@ -241,7 +241,6 @@ def get_dashboard_claims_rotating(n: int = 15, ttl_seconds: int = 300) -> List[D
             sample = _CACHE_ALL[:]
         else:
             sample = random.sample(_CACHE_ALL, n)
-        checksum = "".join([s.get("claim", "") for s in sample])
         logger.info(f"[DashboardLoader] Rotating cache hit size={len(_CACHE_ALL)} sample_n={len(sample)}")
         return sample
     # refresh full cache

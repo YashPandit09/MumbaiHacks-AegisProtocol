@@ -308,7 +308,7 @@ async def personal_watch_scan(request: PersonalScanRequest):
 @router.post("/defense/generate")
 async def generate_defense_endpoint(request: DefenseRequest):
     """Generate a PR defense statement using the configured LLM."""
-    logger.info(f"[API] POST /defense/generate")
+    logger.info("[API] POST /defense/generate")
 
     # Fail safely if LLM is not configured and we are not in demo mode
     settings = get_settings()

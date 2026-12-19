@@ -100,7 +100,6 @@ def _hermetic_test_env():
 
 def test_no_real_secrets_in_test_env():
     """Fail if any sensitive env var is set to a non-test (non-placeholder) value during tests."""
-    from backend.config import _is_placeholder
 
     for key in _SENSITIVE_ENV_VARS:
         val = os.environ.get(key)

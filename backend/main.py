@@ -11,7 +11,7 @@ The root main.py mounts this app at /api, so routes have no /api prefix.
 
 import logging
 from contextlib import asynccontextmanager
-from datetime import datetime
+import asyncio
 from fastapi import FastAPI, Request
 from starlette.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
@@ -134,7 +134,6 @@ async def llm_error_handler(request: Request, exc: LLMError):
 import time  # noqa: E402
 import uuid  # noqa: E402
 
-from backend.config import set_request_id, reset_request_id, RequestIdFilter
 
 @app.middleware("http")
 async def request_logger(request: Request, call_next):

@@ -10,7 +10,7 @@ Market data is sourced from yfinance (free, no API key required).
 import asyncio
 import logging
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Dict, List, Optional
 
 import numpy as np

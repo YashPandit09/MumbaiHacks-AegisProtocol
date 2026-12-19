@@ -8,7 +8,6 @@
 from __future__ import annotations
 
 import logging
-import os
 import re
 from pathlib import Path
 
@@ -51,7 +50,7 @@ def test_no_print_outside_main_block():
     for py_file in BACKEND_DIR.rglob("*.py"):
         for line_no, line in _print_lines_outside_main(py_file):
             offenders.append(f"{py_file.relative_to(BACKEND_DIR.parent)}:{line_no}: {line}")
-    assert not offenders, f"print() found outside __main__ blocks:\n" + "\n".join(offenders)
+    assert not offenders, "print() found outside __main__ blocks:\n" + "\n".join(offenders)
 
 
 @pytest.mark.asyncio

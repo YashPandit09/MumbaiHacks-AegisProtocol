@@ -9,7 +9,7 @@ import asyncio
 import json
 import logging
 from datetime import datetime, timedelta
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List
 
 from pydantic import BaseModel
 
@@ -68,8 +68,8 @@ class CoordinatorAgent:
         self.response_history = []
 
         logger.info("✅ Strategic Crisis Governor online")
-        logger.info(f"   Scout: Ready")
-        logger.info(f"   Trending: Ready")
+        logger.info("   Scout: Ready")
+        logger.info("   Trending: Ready")
         logger.info(f"   Response AI: {s.LLM_MODEL}")
 
     def monitor_effectiveness(self):

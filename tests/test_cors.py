@@ -13,7 +13,6 @@ from __future__ import annotations
 import importlib
 import os
 
-import main as root_main
 
 
 def _reload_main_with_env(env_dict: dict):

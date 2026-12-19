@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import re
 
-import pytest
 
 # The inline handler regex from verify_all.py Section 6.4
 INLINE_HANDLER_RE = re.compile(r'\son[a-z]+=["\']')

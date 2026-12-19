@@ -7,7 +7,7 @@ Endpoints (mounted under /api, no /api prefix here):
 """
 
 import logging
-from typing import Dict, Optional
+from typing import Optional
 from fastapi import APIRouter, BackgroundTasks, HTTPException
 from pydantic import BaseModel
 
@@ -108,7 +108,7 @@ async def submit_claim(request: ClaimSubmitRequest, background_tasks: Background
             )
 
         # Insert new claim into database
-        logger.info(f"[API] Inserting new claim into database...")
+        logger.info("[API] Inserting new claim into database...")
         inserted_claim = db.insert_claim(
             claim_hash=claim_hash,
             claim_text=request.claim_text,

@@ -3,11 +3,9 @@ from __future__ import annotations
 import argparse
 import asyncio
 import importlib
-import json
 import os
 import re
 import socket
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -336,9 +334,6 @@ def section_3_structure(live: bool = False) -> None:
     else:
         record(sec, "3.1 No duplicate routes", "PASS", "All method+path combinations unique")
 
-    docs_resp = test_client.get("/api/docs")
-    openapi_resp = test_client.get("/api/openapi.json")
-
     ep_map_path = REPO_ROOT / "ENDPOINTS_MAP.md"
     ep_map_text = ep_map_path.read_text() if ep_map_path.exists() else ""
     documented_routes = set()
@@ -470,7 +465,7 @@ def section_3_structure(live: bool = False) -> None:
         for ticker, should_pass in ticker_tests:
             try:
                 result = asyncio.run(scout.process_task({"ticker": ticker}))
-            except TickerNotFound as e:
+            except TickerNotFound:
                 # Invalid ticker format correctly raises TickerNotFound
                 if should_pass:
                     ticker_fails.append((ticker, "should pass but raised TickerNotFound"))
@@ -652,7 +647,6 @@ def section_4_llm_search(live: bool = False) -> None:
         record(sec, "4.2 LLM client behavior tests", "FAIL", f"Exception: {e}")
 
     try:
-        import pytest
         cot_test_path = REPO_ROOT / "tests" / "test_cot_leak.py"
         if not cot_test_path.exists():
             record(sec, "4.2 Chain-of-thought canary test", "FAIL", "tests/test_cot_leak.py does not exist", "Create the cot_leak canary test")
@@ -675,7 +669,6 @@ def section_4_llm_search(live: bool = False) -> None:
         record(sec, "4.3 Prompt-safety", "FAIL", f"Exception: {e}")
 
     try:
-        import pytest
         pytest_code = run_pytest_subprocess(["tests/test_claim_pipeline.py", "-q"])["returncode"]
         if pytest_code == 0:
             record(sec, "4.4 Pipeline invariants (test_claim_pipeline.py)", "PASS", "All pipeline invariant tests pass")
@@ -751,7 +744,7 @@ def section_5_live_e2e(live: bool = False) -> None:
     os.environ.pop("TWILIO_PHONE_NUMBER", None)
 
     # Don't read developer .env except for LLM_API_KEY, TAVILY_API_KEY, APIFY_TOKEN
-    from backend.config import Settings, get_settings
+    from backend.config import get_settings
     get_settings.cache_clear()
 
     allowed_keys = {"LLM_API_KEY", "TAVILY_API_KEY", "APIFY_TOKEN"}
@@ -842,7 +835,7 @@ def section_5_live_e2e(live: bool = False) -> None:
 
     # Print compact console table
     print(f"\n{'='*70}")
-    print(f"SECTION 5 - LIVE E2E CLAIM RESULTS")
+    print("SECTION 5 - LIVE E2E CLAIM RESULTS")
     print(f"{'='*70}")
     for cr in claim_results:
         if cr["status"] == "PASS":
@@ -896,7 +889,7 @@ def section_5_live_e2e(live: bool = False) -> None:
         try:
             resp = test_client.post("/api/scout/analyze", json={"ticker": ticker})
             if resp.status_code == 200:
-                record(sec, f"5.4 Scout analyze [{ticker}]", "PASS", f"returned 200")
+                record(sec, f"5.4 Scout analyze [{ticker}]", "PASS", "returned 200")
             else:
                 record(sec, f"5.4 Scout analyze [{ticker}]", "FAIL", f"returned {resp.status_code}")
         except Exception as e:
@@ -975,12 +968,7 @@ def section_6_security(live: bool = False) -> None:
         from main import app as root_app
         from fastapi.testclient import TestClient
 
-        main_text = (REPO_ROOT / "main.py").read_text()
-        has_rate_limiting = "slowapi" in main_text or "ratelimit" in main_text.lower() or "limiter" in main_text.lower()
-        has_size_limit = "max_body" in main_text or "max_request_body" in main_text or "limit" in main_text.lower()
-
         docs_resp = TestClient(root_app).get("/api/docs")
-        docs_exposed = docs_resp.status_code == 200
 
         # Effective CORS check: send a request with a hostile Origin header.
         # PASS if no ACAO header (restrictive), FAIL if wildcard or echoed origin.

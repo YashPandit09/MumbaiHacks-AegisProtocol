@@ -20,7 +20,6 @@ from backend.agents.scout_agent import (
     predict_impact,
     extract_prices,
     fetch_stock_data,
-    _get_company_name_cached,
     _synthetic_prices,
 )
 

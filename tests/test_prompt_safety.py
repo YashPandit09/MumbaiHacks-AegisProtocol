@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import pytest
 
 from backend.services.prompt_safety import (
     sanitize_untrusted_text,

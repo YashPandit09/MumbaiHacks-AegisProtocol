@@ -7,7 +7,7 @@ Endpoints (mounted under /api, no /api prefix here):
 """
 
 import logging
-from typing import Dict, Optional
+from typing import Dict
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 

@@ -10,7 +10,6 @@ logic is applied by tests and by scripts/verify_all.py.
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 
