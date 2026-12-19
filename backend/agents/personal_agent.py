@@ -7,6 +7,7 @@ Detects impersonation, doxxing, and smear campaigns.
 
 import asyncio
 import logging
+import os
 from datetime import timedelta
 from typing import Dict, List, Any, Optional
 from ddgs import DDGS
@@ -16,6 +17,17 @@ from backend.config import get_settings
 
 
 logger = logging.getLogger(__name__)
+
+# Keep Apify / search client / ddgs / primp logging at WARNING (no noisy INFO logs)
+logging.getLogger("apify").setLevel(logging.WARNING)
+logging.getLogger("apify_client").setLevel(logging.WARNING)
+logging.getLogger("primp").setLevel(logging.WARNING)
+logging.getLogger("ddgs").setLevel(logging.WARNING)
+
+
+def _twitter_actor_id() -> str:
+    """Twitter actor id, configurable via APIFY_TWITTER_ACTOR env var."""
+    return os.environ.get("APIFY_TWITTER_ACTOR", "apidojo/tweet-scraper")
 
 
 class PersonalWatchAgent:
@@ -101,7 +113,7 @@ class PersonalWatchAgent:
         
         try:
             logger.info(f"Searching Twitter for mentions of: {vip_name}")
-            
+
             # Build search query - exclude VIP's own posts
             if official_handle:
                 # Remove @ if present
@@ -109,11 +121,11 @@ class PersonalWatchAgent:
                 query = f'"{vip_name}" -from:{handle}'
             else:
                 query = f'"{vip_name}"'
-            
+
             logger.info(f"Twitter query: {query}")
-            
+
             # Run Apify Twitter scraper
-            actor = self.apify_client.actor("apidojo/tweet-scraper")
+            actor = self.apify_client.actor(_twitter_actor_id())
             run = actor.call(
                 run_input={
                     "searchTerms": [query],
@@ -121,21 +133,39 @@ class PersonalWatchAgent:
                     "includeSearchTerms": True
                 },
                 run_timeout=timedelta(seconds=120),
+                logger=None,
             )
-            
-            if not run or run.get("status") != "SUCCEEDED":
-                logger.error(f"Twitter scraper failed with status: {run.get('status') if run else 'No run'}")
-                return []
-            
+
+            if not run:
+                logger.error("Twitter scraper failed - no run information returned")
+                return [], "failed: apify_run_error"
+
+            status = run.status
+            status_message = run.status_message or ""
+            if status == "FAILED" and status_message and any(
+                token in status_message.lower()
+                for token in ("quota", "limit", "monthly")
+            ):
+                logger.error(f"Apify quota exceeded: {status_message}")
+                return [], "failed: apify_quota_exceeded"
+
+            if status != "SUCCEEDED":
+                logger.error(
+                    f"Twitter scraper failed with status: {status} {status_message}"
+                )
+                return [], "failed: apify_run_error"
+
             # Get results
-            dataset_id = run.get("defaultDatasetId")
+            dataset_id = run.default_dataset_id
             if not dataset_id:
                 logger.error("No dataset ID in Twitter scraper results")
-                return []
-            
+                return [], "failed: apify_run_error"
+
             dataset = self.apify_client.dataset(dataset_id)
-            items = dataset.list_items().get("items", [])
-            
+            result = dataset.list_items()
+            items = result.items if hasattr(result, "items") else []
+            items = items or []
+
             # Format results
             mentions = []
             for item in items:
@@ -147,13 +177,13 @@ class PersonalWatchAgent:
                     "likes": item.get("likeCount", 0),
                     "retweets": item.get("retweetCount", 0)
                 })
-            
+
             logger.info(f"Found {len(mentions)} Twitter mentions")
-            return mentions
-            
+            return mentions, "ok"
+
         except Exception as e:
-            logger.error(f"Error searching Twitter mentions: {str(e)}")
-            return []
+            logger.error(f"Error searching Twitter mentions: {type(e).__name__}")
+            return [], "failed: apify_run_error"
     
     async def scan_async(self, vip_profile: Dict[str, Any]) -> Dict[str, Any]:
         """Async scan for a VIP profile using `analyze_security_risk_async`."""
@@ -184,12 +214,10 @@ class PersonalWatchAgent:
             source_status["twitter"] = "skipped: not configured"
         else:
             try:
-                twitter_mentions = await asyncio.to_thread(
+                twitter_mentions, ts = await asyncio.to_thread(
                     self.search_social_mentions, vip_name, twitter_handle
                 )
-                source_status["twitter"] = (
-                    "ok" if twitter_mentions else "failed: no items returned"
-                )
+                source_status["twitter"] = ts
             except Exception as exc:  # noqa: BLE001
                 source_status["twitter"] = f"failed: {type(exc).__name__}"
                 twitter_mentions = []

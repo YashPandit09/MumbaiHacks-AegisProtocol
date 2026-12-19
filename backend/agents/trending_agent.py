@@ -21,6 +21,12 @@ from backend.config import get_settings
 
 logger = logging.getLogger(__name__)
 
+# Keep Apify / search client / primp / ddgs logging at WARNING (no noisy INFO logs)
+logging.getLogger("apify").setLevel(logging.WARNING)
+logging.getLogger("apify_client").setLevel(logging.WARNING)
+logging.getLogger("primp").setLevel(logging.WARNING)
+logging.getLogger("ddgs").setLevel(logging.WARNING)
+
 
 class TrendingAgent:
     """Fetches raw data for Bollywood assets from Apify and Google News."""
@@ -39,28 +45,31 @@ class TrendingAgent:
     # ------------------------------------------------------------------ #
     # Data sources
     # ------------------------------------------------------------------ #
-    def fetch_paparazzi(self, instagram_url: str, timeout_seconds: int = 120) -> List[Dict[str, Any]]:
-        """
-        Scrape the latest Instagram posts via Apify Paparazzi actor.
-        
+    def fetch_paparazzi(
+        self, instagram_url: str, timeout_seconds: int = 120
+    ) -> tuple[List[Dict[str, Any]], str]:
+        """Scrape the latest Instagram posts via Apify Paparazzi actor.
+
         Args:
             instagram_url: Instagram profile URL to scrape
             timeout_seconds: Maximum time to wait for scraper completion (default: 120s)
-            
+
         Returns:
-            List of Instagram post dictionaries with caption, url, likes, comments, taken_at
+            (items, status) where status is one of "ok",
+            "failed: apify_quota_exceeded", "failed: apify_run_error",
+            "skipped: not configured".
         """
         if not instagram_url:
             logger.debug("No Instagram URL provided, skipping scrape")
-            return []
+            return [], "skipped: not configured"
         if not self.client:
             logger.warning("Apify client unavailable; skipping Instagram scrape.")
-            return []
+            return [], "skipped: not configured"
 
         try:
             logger.info(f"Starting Instagram scrape for: {instagram_url}")
             actor = self.client.actor("apidojo/instagram-scraper")
-            
+
             logger.info(f"Calling Apify actor (timeout: {timeout_seconds}s)...")
             run = actor.call(
                 run_input={
@@ -69,39 +78,55 @@ class TrendingAgent:
                     "resultsLimit": 15,
                 },
                 run_timeout=timedelta(seconds=timeout_seconds),
+                logger=None,
             )
-            
+
             if not run:
                 logger.error("Apify run failed - no run information returned")
-                return []
-            
-            run_id = run.get("id", "unknown")
-            status = run.get("status", "unknown")
+                return [], "failed: apify_run_error"
+
+            run_id = run.actor_task_id
+            status = run.status
+            status_message = run.status_message or ""
             logger.info(f"Apify run started - ID: {run_id}, Status: {status}")
-            
+
+            # Quota / limit exceeded check (never log raw exception text)
+            if status == "FAILED" and status_message and any(
+                token in status_message.lower()
+                for token in ("quota", "limit", "monthly")
+            ):
+                logger.error(f"Apify quota exceeded: {status_message}")
+                return [], "failed: apify_quota_exceeded"
+
             # Wait for completion if not already finished
-            if status not in ["SUCCEEDED", "FAILED", "ABORTED"]:
+            if status not in ("SUCCEEDED", "FAILED", "ABORTED"):
                 logger.info("Waiting for Apify run to complete...")
                 try:
-                    run = self.client.run(run_id).wait_for_finish(wait_duration=timedelta(seconds=timeout_seconds))
-                    status = run.get("status", "unknown")
+                    run = self.client.run(run_id).wait_for_finish(
+                        wait_duration=timedelta(seconds=timeout_seconds)
+                    )
+                    status = run.status
+                    status_message = run.status_message or ""
                 except Exception as wait_error:
                     logger.error(f"Error waiting for run completion: {wait_error}")
-                    return []
-            
+                    return [], "failed: apify_run_error"
+
             if status != "SUCCEEDED":
-                logger.error(f"Apify run failed with status: {status}")
-                return []
-            
-            dataset_id = run.get("defaultDatasetId")
+                logger.error(
+                    f"Apify run failed with status: {status} {status_message}"
+                )
+                return [], "failed: apify_run_error"
+
+            dataset_id = run.default_dataset_id
             if not dataset_id:
                 logger.error("No dataset ID found in Apify run result")
-                return []
-            
+                return [], "failed: apify_run_error"
+
             dataset = self.client.dataset(dataset_id)
             result = dataset.list_items()
-            items = result.get("items", []) if isinstance(result, dict) else []
-            
+            items = result.items if hasattr(result, "items") else []
+            items = items or []
+
             logger.info(f"Retrieved {len(items)} Instagram posts")
 
             posts: List[Dict[str, Any]] = []
@@ -117,8 +142,12 @@ class TrendingAgent:
                 except (ValueError, TypeError) as item_error:
                     logger.warning(f"Error processing Instagram post: {item_error}")
                     continue
-                    
-            return posts
+
+            return posts, "ok"
+
+        except Exception as exc:
+            logger.error(f"Failed to fetch paparazzi posts: {type(exc).__name__}")
+            return [], "failed: apify_run_error"
 
         except TimeoutError:
             logger.error(f"Instagram scrape timed out after {timeout_seconds}s")
@@ -197,11 +226,18 @@ class TrendingAgent:
             logger.error(f"Box Office scrape failed: {e}")
             return {}
 
-    def fetch_fan_wars(self, hashtag: str) -> List[Dict[str, Any]]:
-        """Scrape Twitter/X for fan war hashtags via Apify."""
+    def fetch_fan_wars(
+        self, hashtag: str
+    ) -> tuple[List[Dict[str, Any]], str]:
+        """Scrape Twitter/X for fan war hashtags via Apify.
+
+        Returns (tweets, status) where status is one of "ok",
+        "failed: apify_quota_exceeded", "failed: apify_run_error",
+        "skipped: not configured".
+        """
         if not hashtag or not self.client:
-            return []
-            
+            return [], "skipped: not configured"
+
         try:
             logger.info(f"Scraping Twitter for hashtag: {hashtag}")
             actor = self.client.actor("apidojo/tweet-scraper-v2")
@@ -209,28 +245,55 @@ class TrendingAgent:
                 run_input={
                     "searchTerms": [hashtag],
                     "maxItems": 20,
-                    "sort": "Latest"
-                }
+                    "sort": "Latest",
+                },
+                run_timeout=timedelta(seconds=120),
+                logger=None,
             )
-            
-            dataset_id = run.get("defaultDatasetId") if isinstance(run, dict) else run["defaultDatasetId"]
+
+            if not run:
+                logger.error("Apify run failed - no run information returned")
+                return [], "failed: apify_run_error"
+
+            status = run.status
+            status_message = run.status_message or ""
+            if status == "FAILED" and status_message and any(
+                token in status_message.lower()
+                for token in ("quota", "limit", "monthly")
+            ):
+                logger.error(f"Apify quota exceeded: {status_message}")
+                return [], "failed: apify_quota_exceeded"
+
+            if status != "SUCCEEDED":
+                logger.error(
+                    f"Apify run failed with status: {status} {status_message}"
+                )
+                return [], "failed: apify_run_error"
+
+            dataset_id = run.default_dataset_id
+            if not dataset_id:
+                logger.error("No dataset ID found in Apify run result")
+                return [], "failed: apify_run_error"
+
             dataset = self.client.dataset(dataset_id)
-            items = dataset.list_items().get("items", [])
-            
-            tweets = []
+            result = dataset.list_items()
+            items = result.items if hasattr(result, "items") else []
+            items = items or []
+
+            tweets: List[Dict[str, Any]] = []
             for item in items:
                 tweets.append({
                     "text": item.get("text"),
                     "author": item.get("author", {}).get("userName"),
                     "retweets": item.get("retweetCount"),
                     "likes": item.get("likeCount"),
-                    "url": item.get("url")
+                    "url": item.get("url"),
                 })
-            return tweets
-            
+            return tweets, "ok"
+
         except Exception as e:
-            logger.error(f"Fan War scrape failed: {e}")
-            return []
+            logger.error(f"Fan War scrape failed: {type(e).__name__}")
+            return [], "failed: apify_run_error"
 
     # ------------------------------------------------------------------ #
     # Public API
@@ -257,12 +320,10 @@ class TrendingAgent:
             source_status["instagram"] = "skipped: not configured"
         else:
             try:
-                paparazzi_items = await asyncio.to_thread(
+                paparazzi_items, ps = await asyncio.to_thread(
                     self.fetch_paparazzi, instagram_url
                 )
-                source_status["instagram"] = (
-                    "ok" if paparazzi_items else "failed: no items returned"
-                )
+                source_status["instagram"] = ps
             except Exception as exc:  # noqa: BLE001
                 source_status["instagram"] = f"failed: {type(exc).__name__}"
                 paparazzi_items = []
@@ -297,12 +358,10 @@ class TrendingAgent:
             source_status["twitter"] = "skipped: not configured"
         else:
             try:
-                fan_war_tweets = await asyncio.to_thread(
+                fan_war_tweets, fs = await asyncio.to_thread(
                     self.fetch_fan_wars, hashtag
                 )
-                source_status["twitter"] = (
-                    "ok" if fan_war_tweets else "failed: no items returned"
-                )
+                source_status["twitter"] = fs
             except Exception as exc:  # noqa: BLE001
                 source_status["twitter"] = f"failed: {type(exc).__name__}"
                 fan_war_tweets = []
