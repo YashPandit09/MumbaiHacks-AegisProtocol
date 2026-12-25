@@ -102,7 +102,7 @@ async def dashboard_debug():
             "\n".join([r["claim"] for r in claims]).encode("utf-8", errors="ignore")
         ).hexdigest()
         logger.info(
-            f"[DEBUG] SampleId={sample_id} First='{first_claim[:80]}' "
+            f"SampleId={sample_id} First='{first_claim[:80]}' "
             f"Checksum={checksum} size={len(claims)}"
         )
         return {
@@ -113,7 +113,7 @@ async def dashboard_debug():
             "claims_preview": claims[:3],
         }
     except Exception as e:
-        logger.error(f"[DEBUG] dashboard_debug error: {e}")
+        logger.error(f"dashboard_debug error: {e}")
         raise HTTPException(status_code=500, detail="Dashboard debug failed")
 
 

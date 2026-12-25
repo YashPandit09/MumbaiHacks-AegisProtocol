@@ -423,18 +423,6 @@ def _make_strict_schema(node: Any) -> Any:
     return node
 
 
-def _build_json_schema_format(schema: Type[BaseModel]) -> Dict[str, Any]:
-    raw_schema = _make_strict_schema(schema.model_json_schema())
-    return {
-        "type": "json_schema",
-        "json_schema": {
-            "name": schema.__name__,
-            "strict": True,
-            "schema": raw_schema,
-        },
-    }
-
-
 def _extract_retry_after(exc: Exception) -> Optional[float]:
     """Extract Retry-After delay in seconds from an OpenAI SDK exception if present."""
     resp = getattr(exc, "response", None)
@@ -645,6 +633,7 @@ async def _call_once_with_retries(
 
             except RateLimitError as exc:
                 last_exc = exc
+                record_llm_429()
                 retry_after = _extract_retry_after(exc)
                 _set_cooldown(retry_after)
                 # Respect max wait before checking attempts
@@ -734,12 +723,12 @@ async def _call_once_with_retries(
                         "LLM provider rejected the API key. Verify LLM_API_KEY is valid and active."
                     ) from exc
                 if exc.status_code == 429:
+                    record_llm_429()
                     _set_cooldown(_extract_retry_after(exc))
                     raise LLMRateLimited(f"LLM rate limited: {exc}") from exc
                 raise LLMResponseError(f"LLM API error ({exc.status_code}): {exc}") from exc
 
     if isinstance(last_exc, RateLimitError):
-        record_llm_429()
         raise LLMRateLimited(
             f"LLM rate limited after {attempts} attempts: {last_exc}",
             retry_after=_extract_retry_after(last_exc),
@@ -837,6 +826,7 @@ async def _run_with_fallback(
                     schema_name=schema_name,
                 )
                 total_attempts += rb_attempts
+                record_llm_call(usage["total_tokens"])
                 latency_ms = int((time.monotonic() - start) * 1000)
                 logger.info(
                     "LLM repair retry completed model=%s latency_ms=%d attempts=%d",
@@ -992,7 +982,7 @@ async def generate_json(
         own_client = client is None
         active_client = client or make_async_client()
         try:
-            repaired_content, _, _, _ = await _call_once_with_retries(
+            repaired_content, _, repaired_usage, _ = await _call_once_with_retries(
                 client=active_client,
                 model=used_model,
                 messages=repair_messages,
@@ -1002,6 +992,7 @@ async def generate_json(
                 reasoning_effort=settings.LLM_REASONING_EFFORT,
                 max_retries=0,
             )
+            record_llm_call(repaired_usage["total_tokens"])
         finally:
             if own_client:
                 try:

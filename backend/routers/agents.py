@@ -224,7 +224,7 @@ async def analyze_stock_live(request: ScoutAnalyzeRequest):
 
     settings = get_settings()
     demo_mode = bool(settings.DEMO_MODE)
-    is_demo_ticker = request.ticker == "DEMO.NS"
+    is_demo_ticker = (request.ticker or "").upper() == "DEMO.NS"
     use_demo = demo_mode or is_demo_ticker
 
     try:

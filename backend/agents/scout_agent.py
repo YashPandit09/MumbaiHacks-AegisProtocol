@@ -308,7 +308,7 @@ class ScoutAgent:
             ticker = task.get("ticker", "TATAMOTORS.NS")
             settings = get_settings()
             demo_mode = bool(settings.DEMO_MODE)
-            is_demo_ticker = ticker == "DEMO.NS"
+            is_demo_ticker = (ticker or "").upper() == "DEMO.NS"
             use_demo = demo_mode or is_demo_ticker
 
             logger.info(f"🔍 Processing Scout task for ticker: {ticker}")
@@ -412,7 +412,7 @@ class ScoutAgent:
         """Check if a stock is crashing (drop >= 2% or Z-score <= -2)."""
         settings = get_settings()
         demo_mode = bool(settings.DEMO_MODE)
-        is_demo_ticker = ticker == "DEMO.NS"
+        is_demo_ticker = (ticker or "").upper() == "DEMO.NS"
         if demo_mode or is_demo_ticker:
             prices = _synthetic_prices(crash=True)
             vol = analyze_volatility(prices)
