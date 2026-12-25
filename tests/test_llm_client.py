@@ -832,3 +832,71 @@ async def test_capability_table_prevents_json_schema_request(
     )
     llm_client.reset_llm_state()
 
+
+def test_build_json_schema_format_uses_strict_sanitizer():
+    """_build_json_schema_format must strip unsupported keywords (no duplicate overwrite)."""
+    from backend.services.claim_pipeline import JudgeVerdictSchema
+
+    fmt = llm_client._build_json_schema_format(JudgeVerdictSchema)
+    assert fmt["type"] == "json_schema"
+    schema = fmt["json_schema"]["schema"]
+    assert schema["additionalProperties"] is False
+    schema_str = json.dumps(schema)
+    for forbidden in ('"minimum"', '"maximum"', '"default"', '"title"'):
+        assert forbidden not in schema_str, f"Unexpected keyword {forbidden} in strict schema"
+
+
+@pytest.mark.asyncio
+async def test_llm_metrics_counts_retried_429_and_repair_call(monkeypatch, fake_llm_factory):
+    """Metrics must count retried 429s and JSON repair retry calls/tokens."""
+    from openai import RateLimitError
+    import httpx
+
+    monkeypatch.setattr(
+        llm_client,
+        "get_settings",
+        lambda: Settings(
+            LLM_API_KEY="gsk_testkey1234567890",
+            LLM_MODEL="openai/gpt-oss-120b",
+            LLM_FALLBACK_MODEL="openai/gpt-oss-20b",
+            LLM_MAX_RETRIES=1,
+            LLM_MAX_WAIT_SECONDS=5.0,
+        ),
+    )
+    async def _noop_sleep(_s=0):
+        return None
+
+    monkeypatch.setattr(asyncio, "sleep", _noop_sleep)
+    llm_client.reset_llm_state()
+
+    req = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
+    resp_429 = httpx.Response(429, headers={"retry-after": "0"}, request=req)
+    responses = [
+        RateLimitError("rate limited", response=resp_429, body=None),
+        SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content="not valid json"))],
+            usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+        ),
+        SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps({"verdict": "True", "score": 0.9})))],
+            usage=SimpleNamespace(prompt_tokens=20, completion_tokens=10, total_tokens=30),
+        ),
+    ]
+
+    async def scripted_create(**kwargs):
+        item = responses.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    fake = fake_llm_factory([])
+    fake.chat.completions.create = scripted_create
+
+    result = await llm_client.generate_json("check", SampleOut, client=fake)
+    assert result.verdict == "True"
+    snap = llm_client.get_llm_metrics().snapshot()
+    assert snap["rate_limited_count"] == 1
+    assert snap["calls"] == 2
+    assert snap["tokens"] == 45
+    llm_client.reset_llm_state()
+

@@ -366,52 +366,77 @@ def test_h3_canary_in_log_record_produces_fail(caplog):
 
 
 def test_h3_canary_in_stdout_produces_fail():
-    """H3(2): Canary in stdout capture produces FAIL."""
-    from scripts.verify_all import scan_logs_for_secrets
-    import logging
+    """H3(2): Canary in stdout buffer produces FAIL via scan_text_for_secrets."""
+    from scripts.verify_all import scan_text_for_secrets
+    from pydantic import SecretStr
 
     class _FakeSettings:
-        LLM_API_KEY = None
+        LLM_API_KEY = SecretStr("gsk_stdoutcanarytest12345")
 
     settings = _FakeSettings()
-    from pydantic import SecretStr
-    settings.LLM_API_KEY = SecretStr("gsk_stdoutcanarytest12345")
-
-    # Simulate a log record that would appear in stdout
-    records = [
-        logging.LogRecord(
-            name="__main__", level=logging.INFO, pathname="", lineno=0,
-            msg=f"stdout output with {settings.LLM_API_KEY.get_secret_value()}",
-            args=None, exc_info=None,
-        ),
-    ]
-    leaks = scan_logs_for_secrets(records, settings)
-    assert len(leaks) > 0, f"Expected leak for stdout canary, got: {leaks}"
+    leaks = scan_text_for_secrets(
+        f"stdout output with {settings.LLM_API_KEY.get_secret_value()}",
+        settings,
+        source="stdout",
+    )
+    assert len(leaks) == 1
+    assert "stdout" in leaks[0]
     assert "LLM_API_KEY" in leaks[0]
+    assert "gsk_stdoutcanarytest12345" not in leaks[0]
 
 
 def test_h3_canary_in_stderr_produces_fail():
-    """H3(2): Canary in stderr capture produces FAIL."""
-    from scripts.verify_all import scan_logs_for_secrets
-    import logging
+    """H3(2): Canary in stderr buffer produces FAIL via scan_text_for_secrets."""
+    from scripts.verify_all import scan_text_for_secrets
+    from pydantic import SecretStr
 
     class _FakeSettings:
-        ADMIN_API_KEY = None
+        ADMIN_API_KEY = SecretStr("gsk_stderrcanarytest12345")
 
     settings = _FakeSettings()
-    from pydantic import SecretStr
-    settings.ADMIN_API_KEY = SecretStr("gsk_stderrcanarytest12345")
+    leaks = scan_text_for_secrets(
+        f"stderr error with {settings.ADMIN_API_KEY.get_secret_value()}",
+        settings,
+        source="stderr",
+    )
+    assert len(leaks) == 1
+    assert "stderr" in leaks[0]
+    assert "ADMIN_API_KEY" in leaks[0]
+    assert "gsk_stderrcanarytest12345" not in leaks[0]
 
+
+def test_h3_plain_str_sensitive_settings_are_scanned():
+    """H3: Plain-str sensitive settings (Supabase/Twilio) are scanned without exposing values."""
+    import logging
+    from scripts.verify_all import scan_logs_for_secrets
+
+    class _FakeSettings:
+        SUPABASE_SERVICE_ROLE_KEY = "sb_secret_canary_value_12345"
+        TWILIO_AUTH_TOKEN = "twilio_secret_canary_12345"
+        TWILIO_ACCOUNT_SID = "AC_canary_sid_value_12345"
+
+    settings = _FakeSettings()
     records = [
-        logging.LogRecord(
-            name="uvicorn.error", level=logging.ERROR, pathname="", lineno=0,
-            msg=f"stderr error with {settings.ADMIN_API_KEY.get_secret_value()}",
-            args=None, exc_info=None,
-        ),
+        logging.LogRecord("db", logging.ERROR, "", 0, f"leak {settings.SUPABASE_SERVICE_ROLE_KEY}", None, None),
+        logging.LogRecord("notify", logging.ERROR, "", 0, f"leak {settings.TWILIO_AUTH_TOKEN}", None, None),
+        logging.LogRecord("notify", logging.ERROR, "", 0, f"leak {settings.TWILIO_ACCOUNT_SID}", None, None),
     ]
     leaks = scan_logs_for_secrets(records, settings)
-    assert len(leaks) > 0, f"Expected leak for stderr canary, got: {leaks}"
-    assert "ADMIN_API_KEY" in leaks[0]
+    assert len(leaks) == 3
+    joined = "\n".join(leaks)
+    for name in ("SUPABASE_SERVICE_ROLE_KEY", "TWILIO_AUTH_TOKEN", "TWILIO_ACCOUNT_SID"):
+        assert name in joined
+    for val in (settings.SUPABASE_SERVICE_ROLE_KEY, settings.TWILIO_AUTH_TOKEN, settings.TWILIO_ACCOUNT_SID):
+        assert val not in joined
+
+
+def test_verify_all_host_matches_domain_strict():
+    """Host matching must reject suffix spoofing like evilreuters.com."""
+    from scripts.verify_all import _host_matches_domain
+
+    assert _host_matches_domain("https://reuters.com/article", "reuters.com") is True
+    assert _host_matches_domain("https://www.reuters.com/article", "reuters.com") is True
+    assert _host_matches_domain("https://evilreuters.com/article", "reuters.com") is False
 
 
 def test_h3_429_warning_produces_pass():

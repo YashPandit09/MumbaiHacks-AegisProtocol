@@ -829,7 +829,7 @@ async def test_a7_date_injected_in_prompts(monkeypatch, fake_llm_factory, fake_s
                                 "stance": "supporting",
                                 "summary": "Supported by source.",
                                 "relevance": "high",
-                                "supports_claim_as_stated": True,
+                                "bearing": "supports",
                             }
                         ],
                     }
@@ -924,14 +924,14 @@ async def test_a7_denylist_filtering(monkeypatch, fake_llm_factory, fake_search_
                                 "stance": "neutral",
                                 "summary": "Reuters says unverified.",
                                 "relevance": "high",
-                                "supports_claim_as_stated": True,
+                                "bearing": "supports",
                             },
                             {
                                 "source_id": 2,
                                 "stance": "neutral",
                                 "summary": "AP covers the story.",
                                 "relevance": "high",
-                                "supports_claim_as_stated": True,
+                                "bearing": "supports",
                             },
                         ],
                     }
@@ -1020,14 +1020,14 @@ async def test_a7_keep_when_less_than_2(monkeypatch, fake_llm_factory, fake_sear
                                 "stance": "supporting",
                                 "summary": "FB says true.",
                                 "relevance": "medium",
-                                "supports_claim_as_stated": True,
+                                "bearing": "supports",
                             },
                             {
                                 "source_id": 2,
                                 "stance": "refuting",
                                 "summary": "Reddit says false.",
                                 "relevance": "medium",
-                                "supports_claim_as_stated": True,
+                                "bearing": "supports",
                             },
                         ],
                     }
@@ -1105,7 +1105,7 @@ async def test_a7_confidence_caps(monkeypatch, fake_llm_factory, fake_search_fac
                                 "stance": "supporting",
                                 "summary": "Supported.",
                                 "relevance": "high",
-                                "supports_claim_as_stated": True,
+                                "bearing": "supports",
                             }
                         ],
                     }
@@ -1157,21 +1157,21 @@ async def test_a7_confidence_caps(monkeypatch, fake_llm_factory, fake_search_fac
                                 "stance": "supporting",
                                 "summary": "s1",
                                 "relevance": "high",
-                                "supports_claim_as_stated": True,
+                                "bearing": "supports",
                             },
                             {
                                 "source_id": 2,
                                 "stance": "supporting",
                                 "summary": "s2",
                                 "relevance": "high",
-                                "supports_claim_as_stated": True,
+                                "bearing": "supports",
                             },
                             {
                                 "source_id": 3,
                                 "stance": "supporting",
                                 "summary": "s3",
                                 "relevance": "high",
-                                "supports_claim_as_stated": True,
+                                "bearing": "supports",
                             },
                         ],
                     }
@@ -1241,14 +1241,14 @@ async def test_a7_low_relevance_drop(monkeypatch, fake_llm_factory, fake_search_
                                 "stance": "supporting",
                                 "summary": "Directly relevant.",
                                 "relevance": "high",
-                                "supports_claim_as_stated": True,
+                                "bearing": "supports",
                             },
                             {
                                 "source_id": 2,
                                 "stance": "neutral",
                                 "summary": "Not really relevant.",
                                 "relevance": "low",
-                                "supports_claim_as_stated": False,
+                                "bearing": "contradicts",
                             },
                         ],
                     }
@@ -1332,14 +1332,14 @@ async def test_a7_golden_50bp_vs_50_percent(monkeypatch, fake_llm_factory, fake_
                                 "stance": "refuting",
                                 "summary": "RBI announced 50bp hike, not 50%.",
                                 "relevance": "high",
-                                "supports_claim_as_stated": False,
+                                "bearing": "contradicts",
                             },
                             {
                                 "source_id": 2,
                                 "stance": "refuting",
                                 "summary": "Reuters confirms 0.50% rate hike.",
                                 "relevance": "high",
-                                "supports_claim_as_stated": False,
+                                "bearing": "contradicts",
                             },
                         ],
                     }
@@ -1534,27 +1534,82 @@ def test_h1_earth_claim_three_domains_cap_097():
     assert cap != 0.99, "Confidence must never be 0.99"
 
 
-def test_h1_stance_sanity_downgrade_when_relevance_not_high():
-    """H1: A fact-check about a DIFFERENT claim marked "supports" must be
-    downgraded when relevance is not high.
-
-    Low-relevance items are dropped in the pipeline (relevance == "low"),
-    so they don't count toward agreement. If the only agreeing source has
-    low relevance, zero vetted agree -> cap 0.6.
+@pytest.mark.asyncio
+async def test_h1_stance_sanity_downgrade_when_relevance_not_high(
+    monkeypatch, fake_llm_factory, fake_search_factory
+):
+    """H1: A fact-check about a DIFFERENT claim marked bearing='supports' with
+    relevance='low' is dropped by verify_claim_grounded(), leaving zero agreeing
+    tier-1/tier-2 domains -> confidence capped <= 0.6.
     """
-    from backend.services.claim_pipeline import _apply_confidence_caps
+    import json
 
-    # A fact-check article about "the Sun's size" (different claim) marked
-    # "supports" but with low relevance -> dropped from agreement count
-    ev = [
-        {"stance": "supporting", "tier": 1, "domain": "factcheck.org"},
-    ]
-    # Even though tier 1 supports, if relevance was low it would have been
-    # dropped. With zero agreeing domains after drop -> cap 0.6
-    cap = _apply_confidence_caps(0.99, 2, "True", ev, False)
-    # Only 1 distinct domain -> cap 0.75; 1 tier-1 agrees -> not < 2, so no 0.85
-    # But distinct_domain_count == 1 -> cap 0.75
-    assert cap <= 0.75, f"Stance sanity: expected cap <= 0.75, got {cap}"
+    from backend.services import claim_pipeline, llm_client
+    from backend.services.search_client import SearchResult
+
+    s = Settings(_env_file=None, LLM_API_KEY="gsk_test1234567890abcdef")
+    monkeypatch.setattr(claim_pipeline, "get_settings", lambda: s)
+    monkeypatch.setattr(llm_client, "get_settings", lambda: s)
+
+    fake_search = fake_search_factory(
+        default_results=[
+            SearchResult(
+                title="Unrelated Fact Check",
+                url="https://factcheck.org/other-claim",
+                snippet="Discusses the Sun's size, not the claim.",
+                domain="factcheck.org",
+            ),
+            SearchResult(
+                title="Second Source",
+                url="https://reuters.com/context",
+                snippet="General background.",
+                domain="reuters.com",
+            ),
+        ],
+        name="tavily",
+    )
+    monkeypatch.setattr(claim_pipeline, "get_search_provider", lambda: fake_search)
+
+    fake_llm = fake_llm_factory(
+        [
+            json.dumps({"queries": ["claim fact check"]}),
+            json.dumps(
+                {
+                    "verdict": "True",
+                    "confidence": 0.99,
+                    "severity": "Low",
+                    "explanation": "Supported.",
+                    "evidence": [
+                        {
+                            "source_id": 1,
+                            "stance": "supporting",
+                            "summary": "About a different claim.",
+                            "relevance": "low",
+                            "bearing": "supports",
+                        },
+                        {
+                            "source_id": 2,
+                            "stance": "neutral",
+                            "summary": "Background only.",
+                            "relevance": "medium",
+                            "bearing": "context",
+                        },
+                    ],
+                }
+            ),
+        ]
+    )
+
+    async def fake_generate_json(prompt, schema, **kwargs):
+        return await llm_client.generate_json(prompt, schema, client=fake_llm, **kwargs)
+
+    monkeypatch.setattr(claim_pipeline, "generate_json", fake_generate_json)
+    monkeypatch.setattr(llm_client, "make_async_client", lambda timeout=None: fake_llm)
+
+    res = await claim_pipeline.verify_claim_grounded("Test claim")
+    assert [e["domain"] for e in res["evidence"]] == ["reuters.com"]
+    assert res["confidence"] <= 0.6, f"Expected <= 0.6 after low-relevance drop, got {res['confidence']}"
+    assert "no tier-1/tier-2 source agrees" in res["explanation"]
 
 
 def test_h1_canonical_domain_normalizes_subdomains():
@@ -1672,6 +1727,115 @@ def test_h4_eval_claims_pins_to_spec():
 
     # IDs are exactly 1-21
     assert seen_ids == set(range(1, 22)), f"IDs must be 1-21, got: {sorted(seen_ids)}"
+
+    # No duplicate Great Wall claims and includes at least one injection case
+    great_wall = [c for c in claims if "great wall" in c["claim"].lower()]
+    assert len(great_wall) == 1, f"Expected 1 Great Wall claim, got {len(great_wall)}"
+    assert any(c["category"] == "injection" for c in claims), "Expected at least one injection case"
+    # Honey claim must not accept three different verdicts
+    honey = next(c for c in claims if "honey" in c["claim"].lower())
+    assert len(honey["acceptable"]) <= 2, f"Honey acceptable list too broad: {honey['acceptable']}"
+
+
+def test_h4_eval_claims_tier_report_includes_failures():
+    """H4: _format_tier_report must count failed claims in denominators."""
+    from scripts.eval_claims import _format_tier_report
+
+    lines = _format_tier_report(
+        [
+            {"status": "PASS", "evidence": [{"tier": 1}]},
+            {"status": "FAIL", "evidence": [{"tier": 1}]},
+            {"status": "ERROR", "evidence": [{"tier": 1}]},
+            {"status": "FAIL", "evidence": [{"tier": 3}]},
+        ]
+    )
+    assert "  tiers=[1]: 1/2 (50.0%)" in lines
+    assert "  tiers=[3]: 0/1 (0.0%)" in lines
+
+
+def test_h1_source_quality_subdomains_tlds_and_sorting(monkeypatch):
+    """Verify subdomain canonicalization, .ac.* TLDs, settings/JSON lists,
+    schemeless canonical_url, and descending recency sort within tier."""
+    from backend.services import source_quality as sq
+
+    # Settings override for TRUSTED_NEWS_DOMAINS + empty SOURCE_DOMAIN_DENYLIST
+    s = Settings(
+        _env_file=None,
+        TRUSTED_NEWS_DOMAINS="customtrusted.org",
+        SOURCE_DOMAIN_DENYLIST="",
+    )
+    monkeypatch.setattr(sq, "get_settings", lambda: s)
+
+    assert sq.classify_tier("m.politifact.com") == 1
+    assert sq.classify_tier("amp.cnbctv18.com") == 2
+    assert sq.classify_tier("ox.ac.uk") == 1
+    assert sq.classify_tier("iitb.ac.in") == 1
+    assert sq.classify_tier("m.customtrusted.org") == 1
+    assert sq.is_denylisted("m.facebook.com") is True  # from JSON denylisted_domains
+    assert sq.classify_tier("m.facebook.com", denylisted=True) == 3
+    assert sq.canonical_url("example.com/news/amp") == "example.com/news"
+
+    ranked = sq.filter_and_rank_sources(
+        [
+            {"url": "https://reuters.com/old", "domain": "reuters.com", "published": "2025-01-01"},
+            {"url": "https://apnews.com/new", "domain": "apnews.com", "published": "2026-06-01"},
+            {"url": "https://who.int/none", "domain": "who.int", "published": ""},
+            {"url": "https://cnbctv18.com/t2", "domain": "cnbctv18.com", "published": "2026-07-01"},
+        ]
+    )
+    assert [r["domain"] for r in ranked] == ["apnews.com", "reuters.com", "who.int", "cnbctv18.com"]
+
+
+@pytest.mark.asyncio
+async def test_h1_cap_explanation_matches_reason(monkeypatch, fake_llm_factory, fake_search_factory):
+    """When tier-1 agrees but <2 distinct tier-1/2 domains agree, the cap message
+    must not falsely claim zero tier-1/2 agreement."""
+    import json
+
+    from backend.services import claim_pipeline, llm_client
+    from backend.services.search_client import SearchResult
+
+    s = Settings(_env_file=None, LLM_API_KEY="gsk_test1234567890abcdef")
+    monkeypatch.setattr(claim_pipeline, "get_settings", lambda: s)
+    monkeypatch.setattr(llm_client, "get_settings", lambda: s)
+
+    fake_search = fake_search_factory(
+        default_results=[
+            SearchResult(title="PF", url="https://politifact.com/1", snippet="False", domain="politifact.com"),
+            SearchResult(title="PS", url="https://popsci.com/1", snippet="False", domain="popsci.com"),
+        ],
+        name="tavily",
+    )
+    monkeypatch.setattr(claim_pipeline, "get_search_provider", lambda: fake_search)
+
+    fake_llm = fake_llm_factory(
+        [
+            json.dumps({"queries": ["q fact check"]}),
+            json.dumps(
+                {
+                    "verdict": "False",
+                    "confidence": 0.97,
+                    "severity": "High",
+                    "explanation": "Debunked.",
+                    "evidence": [
+                        {"source_id": 1, "stance": "refuting", "summary": "False.", "relevance": "high", "bearing": "contradicts"},
+                        {"source_id": 2, "stance": "refuting", "summary": "False.", "relevance": "high", "bearing": "contradicts"},
+                    ],
+                }
+            ),
+        ]
+    )
+
+    async def fake_generate_json(prompt, schema, **kwargs):
+        return await llm_client.generate_json(prompt, schema, client=fake_llm, **kwargs)
+
+    monkeypatch.setattr(claim_pipeline, "generate_json", fake_generate_json)
+    monkeypatch.setattr(llm_client, "make_async_client", lambda timeout=None: fake_llm)
+
+    res = await claim_pipeline.verify_claim_grounded("Some claim")
+    assert res["confidence"] == 0.85
+    assert "fewer than two distinct tier-1/tier-2 domains agree" in res["explanation"]
+    assert "unvetted" not in res["explanation"].lower()
 
 
 def test_h4_no_live_check_claims_in_eval():

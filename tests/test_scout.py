@@ -461,3 +461,36 @@ async def test_scout_router_demo_projected_loss_sign(monkeypatch):
     body = resp.json()
     assert body["prediction"]["trend"] == "DOWNWARD"
     assert body["prediction"]["projected_loss"] < 0
+
+
+@pytest.mark.asyncio
+async def test_scout_router_demo_case_insensitive(monkeypatch):
+    """Lowercase demo.ns uses demo mode without calling yfinance."""
+    from main import app
+    from backend.routers import agents as agents_router
+    from backend.config import get_settings
+    import backend.agents.scout_agent as sa
+
+    monkeypatch.setattr(
+        agents_router,
+        "get_settings",
+        lambda: Settings(LLM_API_KEY="gsk_testkey1234567890"),
+    )
+    get_settings.cache_clear()
+
+    yfinance_calls = []
+
+    class _TrackingTicker:
+        def __init__(self, symbol):
+            yfinance_calls.append(symbol)
+
+    monkeypatch.setattr(sa.yf, "Ticker", _TrackingTicker)
+    _stub_trending_scan(monkeypatch)
+
+    client = TestClient(app)
+    resp = client.post("/api/scout/analyze", json={"ticker": "demo.ns"})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["demo"] is True
+    assert body["source"] == "synthetic"
+    assert yfinance_calls == []
