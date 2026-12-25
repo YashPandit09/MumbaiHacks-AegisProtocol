@@ -92,37 +92,67 @@ def mask_secret(value: Optional[str]) -> str:
     return f"{value[:3]}... (len={len(value)})"
 
 
-def scan_logs_for_secrets(log_records: List[logging.LogRecord], settings_obj) -> List[str]:
-    """Scan log records for real secret values from settings.
+_PLAIN_SECRET_FIELDS = (
+    "SUPABASE_SERVICE_ROLE_KEY",
+    "TWILIO_AUTH_TOKEN",
+    "TWILIO_ACCOUNT_SID",
+)
 
-    Only scans SecretStr fields that are non-empty, at least 12 chars, and not
-    placeholders. Non-secret string values and empty/short values are ignored.
-    On a hit, reports the setting NAME and log logger name, never the value.
 
-    Returns a list of formatted strings describing each leak.
+def _collect_secret_values(settings_obj) -> List[Tuple[str, str]]:
+    """Collect non-empty, >= 12 char, non-placeholder secret values from settings.
+
+    Includes all SecretStr fields plus known sensitive plain-str fields
+    (kept as str to avoid touching backend/db/*).
     """
-    secrets_found = []
-    secret_fields = []  # list of (attr_name, secret_value)
-
-    # Collect real secret values from settings (SecretStr fields only)
     from backend.config import _is_placeholder
 
+    secret_fields: List[Tuple[str, str]] = []
     for attr_name in dir(settings_obj):
         if attr_name.startswith("_") or attr_name.startswith("model_"):
             continue
         val = getattr(settings_obj, attr_name, None)
+        secret_val: Optional[str] = None
         if isinstance(val, SecretStr):
             try:
                 secret_val = val.get_secret_value()
             except Exception:
                 continue
-            # Only scan non-empty, >= 12 char, non-placeholder secrets
-            if secret_val and len(secret_val) >= 12 and not _is_placeholder(secret_val):
-                secret_fields.append((attr_name, secret_val))
+        elif attr_name in _PLAIN_SECRET_FIELDS and isinstance(val, str):
+            secret_val = val
+        if secret_val and len(secret_val) >= 12 and not _is_placeholder(secret_val):
+            secret_fields.append((attr_name, secret_val))
+    return secret_fields
 
+
+def scan_text_for_secrets(text: str, settings_obj, source: str = "output") -> List[str]:
+    """Scan a plain text buffer (stdout/stderr) for real secret values from settings."""
+    if not text:
+        return []
+    secret_fields = _collect_secret_values(settings_obj)
     if not secret_fields:
-        return secrets_found
+        return []
+    leaks = []
+    for attr_name, secret_val in secret_fields:
+        if secret_val in text:
+            leaks.append(f"{source}: possible leak of setting '{attr_name}'")
+    return leaks
 
+
+def scan_logs_for_secrets(log_records: List[logging.LogRecord], settings_obj) -> List[str]:
+    """Scan log records for real secret values from settings.
+
+    Scans SecretStr fields and known sensitive plain-str fields that are
+    non-empty, at least 12 chars, and not placeholders. On a hit, reports the
+    setting NAME and logger name, never the value.
+
+    Returns a list of formatted strings describing each leak.
+    """
+    secret_fields = _collect_secret_values(settings_obj)
+    if not secret_fields:
+        return []
+
+    secrets_found = []
     for record in log_records:
         msg = record.getMessage()
         logger_name = record.name or "root"
@@ -135,6 +165,39 @@ def scan_logs_for_secrets(log_records: List[logging.LogRecord], settings_obj) ->
                 break  # Only report once per record
 
     return secrets_found
+
+
+def _host_matches_domain(url: str, domain: str) -> bool:
+    """Return True if URL hostname equals domain or is a subdomain of domain."""
+    if not domain:
+        return True
+    from urllib.parse import urlparse
+
+    host = (urlparse(url).hostname or "").lower()
+    dom = domain.lower().lstrip(".")
+    return host == dom or host.endswith("." + dom)
+
+
+class _TeeStream:
+    """Mirror writes to an underlying stream while buffering text for secret scanning."""
+
+    def __init__(self, stream):
+        self._stream = stream
+        self._chunks: List[str] = []
+
+    def write(self, data: str) -> int:
+        if data:
+            self._chunks.append(data)
+        return self._stream.write(data)
+
+    def flush(self) -> None:
+        self._stream.flush()
+
+    def isatty(self) -> bool:
+        return bool(getattr(self._stream, "isatty", lambda: False)())
+
+    def getvalue(self) -> str:
+        return "".join(self._chunks)
 
 
 class LogCaptureHandler(logging.Handler):
@@ -603,6 +666,8 @@ def section_3_structure(live: bool = False) -> None:
             stdout=_sp.PIPE,
             stderr=_sp.STDOUT,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             bufsize=1,
         )
 
@@ -616,54 +681,62 @@ def section_3_structure(live: bool = False) -> None:
 
         # Wait for server to start
         import time as _time
+        from urllib.request import urlopen, Request as UrlRequest
+
         server_ready = False
-        for _ in range(50):
-            _time.sleep(0.2)
-            try:
-                from urllib.request import urlopen, Request as UrlRequest
-                resp = urlopen(UrlRequest(f"http://127.0.0.1:{free_port}/api/healthz"), timeout=2)
-                if resp.status == 200:
-                    server_ready = True
+        last_err = ""
+        results = {}
+        try:
+            for _ in range(50):
+                _time.sleep(0.2)
+                if proc.poll() is not None:
+                    last_err = f"process exited with code {proc.returncode}"
                     break
-            except Exception:
-                continue
+                try:
+                    resp = urlopen(UrlRequest(f"http://127.0.0.1:{free_port}/api/healthz"), timeout=2)
+                    if resp.status == 200:
+                        server_ready = True
+                        break
+                except Exception as exc:
+                    last_err = f"{type(exc).__name__}: {exc}"
+                    continue
+
+            if server_ready:
+                # Make requests
+                for path in ("/api/healthz", "/api/readyz", "/", "/dashboard"):
+                    try:
+                        resp = urlopen(UrlRequest(f"http://127.0.0.1:{free_port}{path}"), timeout=5)
+                        results[path] = resp.status
+                    except Exception as e:
+                        results[path] = f"ERROR: {e}"
+
+                # Hostile Origin request
+                try:
+                    req = UrlRequest(f"http://127.0.0.1:{free_port}/api/healthz", headers={"Origin": "http://evil.example"})
+                    resp = urlopen(req, timeout=5)
+                    acao = resp.headers.get("access-control-allow-origin", "")
+                    results["hostile_origin"] = f"ACAO={acao or '(none)'}"
+                except Exception as e:
+                    results["hostile_origin"] = f"ERROR: {e}"
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=10)
+                except _sp.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=10)
+            reader_thread.join(timeout=5)
 
         if not server_ready:
-            record(sec, "3.5 Startup log + real-server checks", "FAIL", f"Server did not start on port {free_port}", "Check uvicorn and app import")
+            detail = f"Server did not start on port {free_port}"
+            if last_err:
+                detail += f" ({last_err})"
+            record(sec, "3.5 Startup log + real-server checks", "FAIL", detail, "Check uvicorn, app import, and localhost proxy settings")
         else:
-            from urllib.request import urlopen, Request as UrlRequest
-
             # Capture first 40 log lines
             first_40 = "\n".join(log_lines[:40])
             has_traceback = any("Traceback" in line or "ERROR" in line for line in log_lines[:40])
-
-            # Make requests
-            results = {}
-            for path in ("/api/healthz", "/api/readyz", "/", "/dashboard"):
-                try:
-                    resp = urlopen(UrlRequest(f"http://127.0.0.1:{free_port}{path}"), timeout=5)
-                    results[path] = resp.status
-                except Exception as e:
-                    results[path] = f"ERROR: {e}"
-
-            # Hostile Origin request
-            try:
-                req = UrlRequest(f"http://127.0.0.1:{free_port}/api/healthz", headers={"Origin": "http://evil.example"})
-                resp = urlopen(req, timeout=5)
-                acao = resp.headers.get("access-control-allow-origin", "")
-                results["hostile_origin"] = f"ACAO={acao or '(none)'}"
-            except Exception as e:
-                results["hostile_origin"] = f"ERROR: {e}"
-
-            # Stop the server
-            proc.terminate()
-            try:
-                proc.wait(timeout=10)
-            except _sp.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=10)
-
-            reader_thread.join(timeout=5)
 
             # Check for orphan python processes
             orphan_check = _sp.run(
@@ -835,229 +908,231 @@ def section_5_live_e2e(live: bool = False, args: Optional[argparse.Namespace] = 
     test_client = TestClient(app)
 
     # -------------------------------------------------------------------------
-    # E5: Log capture for secret scanning during Section 5
+    # E5/H3: Log, stdout, and stderr capture for secret scanning during Section 5
     # -------------------------------------------------------------------------
     log_capture = LogCaptureHandler()
     log_capture.setLevel(logging.DEBUG)
     logging.getLogger().addHandler(log_capture)
+
+    orig_stdout, orig_stderr = sys.stdout, sys.stderr
+    tee_stdout, tee_stderr = _TeeStream(orig_stdout), _TeeStream(orig_stderr)
+    sys.stdout, sys.stderr = tee_stdout, tee_stderr
 
     # Suppress INFO logs unless --verbose
     if not args.verbose:
         logging.getLogger().setLevel(logging.WARNING)
 
     claim_results = []
+    try:
 
-    # -------------------------------------------------------------------------
-    # E5: Log capture for secret scanning
-    # -------------------------------------------------------------------------
-    log_capture = LogCaptureHandler()
-    log_capture.setLevel(logging.DEBUG)
-    logging.getLogger().addHandler(log_capture)
+        # 5.2 Submit 3 claims, poll to completion
+        for i, claim_text in enumerate(SECTION_5_CLAIMS, 1):
+            start = time.time()
+            try:
+                resp = test_client.post("/api/claims/submit", json={"claim_text": claim_text})
+                if resp.status_code != 200:
+                    claim_results.append({
+                        "claim": claim_text[:60],
+                        "status": "FAIL",
+                        "error": f"Submit returned {resp.status_code}",
+                        "wall_time": time.time() - start,
+                    })
+                    continue
 
-    # Suppress INFO logs unless --verbose
-    if not args.verbose:
-        logging.getLogger().setLevel(logging.WARNING)
+                body = resp.json()
+                claim_id = body.get("claim_id")
+                if not claim_id:
+                    claim_results.append({
+                        "claim": claim_text[:60],
+                        "status": "FAIL",
+                        "error": "No claim_id in response",
+                        "wall_time": time.time() - start,
+                    })
+                    continue
 
-    # 5.2 Submit 3 claims, poll to completion
-    for i, claim_text in enumerate(SECTION_5_CLAIMS, 1):
-        start = time.time()
-        try:
-            resp = test_client.post("/api/claims/submit", json={"claim_text": claim_text})
-            if resp.status_code != 200:
-                claim_results.append({
-                    "claim": claim_text[:60],
-                    "status": "FAIL",
-                    "error": f"Submit returned {resp.status_code}",
-                    "wall_time": time.time() - start,
-                })
-                continue
+                # Poll to completion (120s timeout)
+                deadline = time.time() + 120
+                final = None
+                while time.time() < deadline:
+                    time.sleep(2)
+                    resp2 = test_client.get(f"/api/claims/{claim_id}")
+                    if resp2.status_code == 200:
+                        final = resp2.json()
+                        if final.get("status") in ("completed", "failed"):
+                            break
+                else:
+                    claim_results.append({
+                        "claim": claim_text[:60],
+                        "claim_id": claim_id,
+                        "status": "FAIL",
+                        "error": "Timeout waiting for completion",
+                        "wall_time": time.time() - start,
+                    })
+                    continue
 
-            body = resp.json()
-            claim_id = body.get("claim_id")
-            if not claim_id:
-                claim_results.append({
-                    "claim": claim_text[:60],
-                    "status": "FAIL",
-                    "error": "No claim_id in response",
-                    "wall_time": time.time() - start,
-                })
-                continue
+                wall_time = time.time() - start
+                evidence = final.get("evidence", [])
+                evidence_items = []
+                evidence_urls = []
+                evidence_domains = []
+                evidence_stances = []
+                for ev in evidence:
+                    stance = ev.get("stance", "neutral")
+                    domain = ev.get("domain", "")
+                    url = ev.get("source_url", "")
+                    evidence_items.append(f"{stance} | {domain} | {url}")
+                    evidence_urls.append(url)
+                    evidence_domains.append(domain)
+                    evidence_stances.append(stance)
 
-            # Poll to completion (120s timeout)
-            deadline = time.time() + 120
-            final = None
-            while time.time() < deadline:
-                time.sleep(2)
-                resp2 = test_client.get(f"/api/claims/{claim_id}")
-                if resp2.status_code == 200:
-                    final = resp2.json()
-                    if final.get("status") in ("completed", "failed"):
-                        break
-            else:
+                # E5: Evidence checks implemented here:
+                # 1. Stance vocabulary: supporting / refuting / neutral
+                # 2. Verdict consistency with evidence stance
+                valid_stances = {"supporting", "refuting", "neutral"}
+                bad_stances = [s for s in evidence_stances if s not in valid_stances]
+                if bad_stances:
+                    record(sec, f"5.6 Invalid stance vocabulary [{claim_text}]", "FAIL", f"invalid stances: {sorted(set(bad_stances))}")
+                refuting_count = sum(1 for ev in evidence if ev.get("stance") == "refuting")
+                supporting_count = sum(1 for ev in evidence if ev.get("stance") == "supporting")
+
+                # Check verdict consistency with evidence
+                verdict = final.get("verdict", "Unknown")
+                if verdict == "False" and refuting_count == 0:
+                    record(sec, f"5.6 Verdict False with zero refuting evidence [{claim_text}]", "FAIL", "False verdict but no refuting evidence")
+                elif verdict == "True" and supporting_count == 0:
+                    record(sec, f"5.6 Verdict True with zero supporting evidence [{claim_text}]", "FAIL", "True verdict but no supporting evidence")
+                elif verdict == "Misleading" and (supporting_count == 0 and refuting_count == 0):
+                    record(sec, f"5.6 Verdict Misleading with no supporting/refuting evidence [{claim_text}]", "FAIL", "Misleading verdict but no supporting/refuting evidence")
+
                 claim_results.append({
                     "claim": claim_text[:60],
                     "claim_id": claim_id,
+                    "status": "PASS",
+                    "verdict": final.get("verdict", "Unknown"),
+                    "confidence": final.get("confidence", 0.0),
+                    "grounded": final.get("grounded", False),
+                    "search_provider": final.get("search_provider", "unknown"),
+                    "evidence_count": len(evidence),
+                    "evidence_items": evidence_items,
+                    "wall_time": wall_time,
+                })
+            except Exception as e:
+                claim_results.append({
+                    "claim": claim_text[:60],
                     "status": "FAIL",
-                    "error": "Timeout waiting for completion",
+                    "error": str(e)[:200],
                     "wall_time": time.time() - start,
                 })
-                continue
 
-            wall_time = time.time() - start
-            evidence = final.get("evidence", [])
-            evidence_items = []
-            evidence_urls = []
-            evidence_domains = []
-            evidence_stances = []
-            for ev in evidence:
-                stance = ev.get("stance", "neutral")
-                domain = ev.get("domain", "")
-                url = ev.get("source_url", "")
-                evidence_items.append(f"{stance} | {domain} | {url}")
-                evidence_urls.append(url)
-                evidence_domains.append(domain)
-                evidence_stances.append(stance)
-
-            # E5: Evidence checks
-            # 1. Evidence URL must be in retrieved set
-            # 2. No evidence URL on denylist
-            # 3. Stance vocabulary: stance must be supporting/refuting/neutral
-            # 4. Golden verdicts: Earth -> True, bleach -> False, RBI -> Misleading
-            # 5. verdict False with zero refuting evidence = FAIL
-            refuting_count = sum(1 for ev in evidence if ev.get("stance") == "refuting")
-            supporting_count = sum(1 for ev in evidence if ev.get("stance") == "supporting")
-
-            # Check verdict consistency with evidence
-            verdict = final.get("verdict", "Unknown")
-            if verdict == "False" and refuting_count == 0:
-                record(sec, f"5.6 Verdict False with zero refuting evidence [{claim_text}]", "FAIL", "False verdict but no refuting evidence")
-            elif verdict == "True" and supporting_count == 0:
-                record(sec, f"5.6 Verdict True with zero supporting evidence [{claim_text}]", "FAIL", "True verdict but no supporting evidence")
-            elif verdict == "Misleading" and (supporting_count == 0 and refuting_count == 0):
-                record(sec, f"5.6 Verdict Misleading with no supporting/refuting evidence [{claim_text}]", "FAIL", "Misleading verdict but no supporting/refuting evidence")
-
-            claim_results.append({
-                "claim": claim_text[:60],
-                "claim_id": claim_id,
-                "status": "PASS",
-                "verdict": final.get("verdict", "Unknown"),
-                "confidence": final.get("confidence", 0.0),
-                "grounded": final.get("grounded", False),
-                "search_provider": final.get("search_provider", "unknown"),
-                "evidence_count": len(evidence),
-                "evidence_items": evidence_items,
-                "wall_time": wall_time,
-            })
-        except Exception as e:
-            claim_results.append({
-                "claim": claim_text[:60],
-                "status": "FAIL",
-                "error": str(e)[:200],
-                "wall_time": time.time() - start,
-            })
-
-    # Print compact console table
-    print(f"\n{'='*70}")
-    print("SECTION 5 - LIVE E2E CLAIM RESULTS")
-    print(f"{'='*70}")
-    for cr in claim_results:
-        if cr["status"] == "PASS":
-            print(f"Claim: {cr['claim']}")
-            print(f"  verdict={cr['verdict']} confidence={cr['confidence']} grounded={cr['grounded']} provider={cr['search_provider']}")
-            print(f"  evidence_count={cr['evidence_count']} wall_time={cr['wall_time']:.1f}s")
-            for ei in cr["evidence_items"]:
-                print(f"    {ei}")
-            # Programmatic checks
-            conf = cr["confidence"]
-            conf_ok = 0.0 <= conf <= 1.0
-            if not conf_ok:
-                record(sec, f"5.2 Confidence range [{cr['claim']}]", "FAIL", f"confidence={conf} not in [0,1]")
-            else:
-                record(sec, f"5.2 Confidence range [{cr['claim']}]", "PASS", f"confidence={conf} in [0,1]")
-            for ei in cr["evidence_items"]:
-                parts = ei.split(" | ")
-                if len(parts) == 3:
-                    stance, domain, url = parts
-                    from urllib.parse import urlparse
-                    host = urlparse(url).hostname or ""
-                    host_match = host.endswith(domain) if domain else True
-                    record(sec, f"5.6 URL host match [{url[:50]}]", "PASS" if host_match else "FAIL", f"host={host} domain={domain}")
-        else:
-            print(f"Claim: {cr['claim']} - FAIL: {cr.get('error', 'unknown')}")
-            record(sec, f"5.2 Live claim submission [{cr['claim']}]", "FAIL", cr.get("error", "unknown"))
-
-    # 5.3 Dedupe test: re-submit claim 1
-    try:
-        resp1 = test_client.post("/api/claims/submit", json={"claim_text": SECTION_5_CLAIMS[0]})
-        if resp1.status_code == 200:
-            body1 = resp1.json()
-            claim_id_1 = body1.get("claim_id")
-            resp2 = test_client.post("/api/claims/submit", json={"claim_text": SECTION_5_CLAIMS[0]})
-            if resp2.status_code == 200:
-                body2 = resp2.json()
-                claim_id_2 = body2.get("claim_id")
-                if claim_id_1 == claim_id_2:
-                    record(sec, "5.3 Dedupe test", "PASS", f"Re-submitted claim 1 returned same claim_id={claim_id_1}")
+        # Print compact console table
+        print(f"\n{'='*70}")
+        print("SECTION 5 - LIVE E2E CLAIM RESULTS")
+        print(f"{'='*70}")
+        for cr in claim_results:
+            if cr["status"] == "PASS":
+                print(f"Claim: {cr['claim']}")
+                print(f"  verdict={cr['verdict']} confidence={cr['confidence']} grounded={cr['grounded']} provider={cr['search_provider']}")
+                print(f"  evidence_count={cr['evidence_count']} wall_time={cr['wall_time']:.1f}s")
+                for ei in cr["evidence_items"]:
+                    print(f"    {ei}")
+                # Programmatic checks
+                conf = cr["confidence"]
+                conf_ok = 0.0 <= conf <= 1.0
+                if not conf_ok:
+                    record(sec, f"5.2 Confidence range [{cr['claim']}]", "FAIL", f"confidence={conf} not in [0,1]")
                 else:
-                    record(sec, "5.3 Dedupe test", "FAIL", f"claim_id changed: {claim_id_1} -> {claim_id_2}")
+                    record(sec, f"5.2 Confidence range [{cr['claim']}]", "PASS", f"confidence={conf} in [0,1]")
+                for ei in cr["evidence_items"]:
+                    parts = ei.split(" | ")
+                    if len(parts) == 3:
+                        stance, domain, url = parts
+                        from urllib.parse import urlparse
+                        host = (urlparse(url).hostname or "").lower()
+                        host_match = _host_matches_domain(url, domain)
+                        record(sec, f"5.6 URL host match [{url[:50]}]", "PASS" if host_match else "FAIL", f"host={host} domain={domain}")
             else:
-                record(sec, "5.3 Dedupe test", "FAIL", f"Re-submit returned {resp2.status_code}")
-        else:
-            record(sec, "5.3 Dedupe test", "FAIL", f"First submit returned {resp1.status_code}")
-    except Exception as e:
-        record(sec, "5.3 Dedupe test", "FAIL", f"Exception: {e}")
+                print(f"Claim: {cr['claim']} - FAIL: {cr.get('error', 'unknown')}")
+                record(sec, f"5.2 Live claim submission [{cr['claim']}]", "FAIL", cr.get("error", "unknown"))
 
-    # 5.4 Scout analyze: RELIANCE.NS, AAPL, DEMO.NS
-    for ticker in ["RELIANCE.NS", "AAPL", "DEMO.NS"]:
+        # 5.3 Dedupe test: re-submit claim 1
         try:
-            resp = test_client.post("/api/scout/analyze", json={"ticker": ticker})
-            if resp.status_code == 200:
-                body = resp.json()
-                # Validate response body shape
-                if ticker == "DEMO.NS":
-                    if body.get("demo") is True and body.get("source") == "synthetic":
-                        record(sec, f"5.4 Scout analyze [{ticker}]", "PASS", "demo=true, source=synthetic")
+            resp1 = test_client.post("/api/claims/submit", json={"claim_text": SECTION_5_CLAIMS[0]})
+            if resp1.status_code == 200:
+                body1 = resp1.json()
+                claim_id_1 = body1.get("claim_id")
+                resp2 = test_client.post("/api/claims/submit", json={"claim_text": SECTION_5_CLAIMS[0]})
+                if resp2.status_code == 200:
+                    body2 = resp2.json()
+                    claim_id_2 = body2.get("claim_id")
+                    if claim_id_1 == claim_id_2:
+                        record(sec, "5.3 Dedupe test", "PASS", f"Re-submitted claim 1 returned same claim_id={claim_id_1}")
                     else:
-                        record(sec, f"5.4 Scout analyze [{ticker}]", "FAIL", f"demo={body.get('demo')}, source={body.get('source')}")
+                        record(sec, "5.3 Dedupe test", "FAIL", f"claim_id changed: {claim_id_1} -> {claim_id_2}")
                 else:
-                    # Real ticker: check market_data_available and current_price
-                    if body.get("market_data_available") is True and isinstance(body.get("current_price"), (int, float)):
-                        record(sec, f"5.4 Scout analyze [{ticker}]", "PASS", "market_data_available=true, current_price present")
-                    else:
-                        record(sec, f"5.4 Scout analyze [{ticker}]", "FAIL", f"market_data_available={body.get('market_data_available')}, current_price={body.get('current_price')}")
+                    record(sec, "5.3 Dedupe test", "FAIL", f"Re-submit returned {resp2.status_code}")
             else:
-                record(sec, f"5.4 Scout analyze [{ticker}]", "FAIL", f"returned {resp.status_code}")
+                record(sec, "5.3 Dedupe test", "FAIL", f"First submit returned {resp1.status_code}")
         except Exception as e:
-            record(sec, f"5.4 Scout analyze [{ticker}]", "FAIL", f"Exception: {e}")
+            record(sec, "5.3 Dedupe test", "FAIL", f"Exception: {e}")
 
-    # 5.5 Trending scan "Nifty 50" and Personal scan "Sachin Tendulkar"
-    try:
-        resp = test_client.post("/api/trending/scan", json={"asset_name": "Nifty 50"})
-        if resp.status_code == 200:
-            record(sec, "5.5 Trending scan [Nifty 50]", "PASS", "returned 200")
-        else:
-            record(sec, "5.5 Trending scan [Nifty 50]", "FAIL", f"returned {resp.status_code}")
-    except Exception as e:
-        record(sec, "5.5 Trending scan [Nifty 50]", "FAIL", f"Exception: {e}")
+        # 5.4 Scout analyze: RELIANCE.NS, AAPL, DEMO.NS
+        for ticker in ["RELIANCE.NS", "AAPL", "DEMO.NS"]:
+            try:
+                resp = test_client.post("/api/scout/analyze", json={"ticker": ticker})
+                if resp.status_code == 200:
+                    body = resp.json()
+                    # Validate response body shape
+                    if ticker == "DEMO.NS":
+                        if body.get("demo") is True and body.get("source") == "synthetic":
+                            record(sec, f"5.4 Scout analyze [{ticker}]", "PASS", "demo=true, source=synthetic")
+                        else:
+                            record(sec, f"5.4 Scout analyze [{ticker}]", "FAIL", f"demo={body.get('demo')}, source={body.get('source')}")
+                    else:
+                        # Real ticker: check market_data_available and current_price
+                        if body.get("market_data_available") is True and isinstance(body.get("current_price"), (int, float)):
+                            record(sec, f"5.4 Scout analyze [{ticker}]", "PASS", "market_data_available=true, current_price present")
+                        else:
+                            record(sec, f"5.4 Scout analyze [{ticker}]", "FAIL", f"market_data_available={body.get('market_data_available')}, current_price={body.get('current_price')}")
+                else:
+                    record(sec, f"5.4 Scout analyze [{ticker}]", "FAIL", f"returned {resp.status_code}")
+            except Exception as e:
+                record(sec, f"5.4 Scout analyze [{ticker}]", "FAIL", f"Exception: {e}")
 
-    try:
-        resp = test_client.post("/api/personal/scan", json={"name": "Sachin Tendulkar"})
-        if resp.status_code == 200:
-            record(sec, "5.5 Personal scan [Sachin Tendulkar]", "PASS", "returned 200")
-        else:
-            record(sec, "5.5 Personal scan [Sachin Tendulkar]", "FAIL", f"returned {resp.status_code}")
-    except Exception as e:
-        record(sec, "5.5 Personal scan [Sachin Tendulkar]", "FAIL", f"Exception: {e}")
+        # 5.5 Trending scan "Nifty 50" and Personal scan "Sachin Tendulkar"
+        try:
+            resp = test_client.post("/api/trending/scan", json={"asset_name": "Nifty 50"})
+            if resp.status_code == 200:
+                record(sec, "5.5 Trending scan [Nifty 50]", "PASS", "returned 200")
+            else:
+                record(sec, "5.5 Trending scan [Nifty 50]", "FAIL", f"returned {resp.status_code}")
+        except Exception as e:
+            record(sec, "5.5 Trending scan [Nifty 50]", "FAIL", f"Exception: {e}")
 
-    # 5.7 Log secret check - capture all log records and scan for real secrets
-    logging.getLogger().removeHandler(log_capture)
+        try:
+            resp = test_client.post("/api/personal/scan", json={"name": "Sachin Tendulkar"})
+            if resp.status_code == 200:
+                record(sec, "5.5 Personal scan [Sachin Tendulkar]", "PASS", "returned 200")
+            else:
+                record(sec, "5.5 Personal scan [Sachin Tendulkar]", "FAIL", f"returned {resp.status_code}")
+        except Exception as e:
+            record(sec, "5.5 Personal scan [Sachin Tendulkar]", "FAIL", f"Exception: {e}")
+
+    finally:
+        sys.stdout, sys.stderr = orig_stdout, orig_stderr
+        logging.getLogger().removeHandler(log_capture)
+
+    # 5.7 Log/stdout/stderr secret check
     log_records = log_capture.get_records()
-    secret_leaks = scan_logs_for_secrets(log_records, settings)
+    secret_leaks = (
+        scan_logs_for_secrets(log_records, settings)
+        + scan_text_for_secrets(tee_stdout.getvalue(), settings, source="stdout")
+        + scan_text_for_secrets(tee_stderr.getvalue(), settings, source="stderr")
+    )
     if secret_leaks:
         for leak in secret_leaks:
             record(sec, "5.7 Log secret check", "FAIL", leak)
     else:
-        record(sec, "5.7 Log secret check", "PASS", "No real secrets found in logs")
+        record(sec, "5.7 Log secret check", "PASS", "No real secrets found in logs, stdout, or stderr")
 
     # -------------------------------------------------------------------------
     # E5: Run summary lines
