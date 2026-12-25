@@ -170,7 +170,7 @@ def canonical_url(url: str) -> str:
     new_query = "&".join(kept_params)
 
     # Reassemble
-    result = f"{scheme}://{host}"
+    result = f"{scheme}://{host}" if scheme else host
     if new_path:
         result += f"/{new_path}"
     if new_query:
@@ -244,28 +244,49 @@ _TIER1_DOMAINS = set(d.lower() for d in _SOURCE_QUALITY_DATA.get("tier1_domains"
 _TIER1_TLDS = tuple(t.lower() for t in _SOURCE_QUALITY_DATA.get("tier1_tlds", []))
 _TIER2_DOMAINS = set(d.lower() for d in _SOURCE_QUALITY_DATA.get("tier2_domains", []))
 _TRUSTED_NEWS_DOMAINS = set(d.lower() for d in _SOURCE_QUALITY_DATA.get("trusted_news_domains", []))
+_JSON_DENYLISTED_DOMAINS = set(
+    canonical_domain(d) for d in _SOURCE_QUALITY_DATA.get("denylisted_domains", []) if d
+)
 
 
 def _parse_denylist() -> set[str]:
-    """Parse SOURCE_DOMAIN_DENYLIST setting into a set of lowercase domains."""
+    """Parse SOURCE_DOMAIN_DENYLIST setting merged with source_quality.json."""
     settings = get_settings()
     raw = settings.SOURCE_DOMAIN_DENYLIST or ""
-    return {d.strip().lower() for d in raw.split(",") if d.strip()}
+    from_settings = {canonical_domain(d) for d in raw.split(",") if d.strip()}
+    return _JSON_DENYLISTED_DOMAINS | from_settings
 
 
 def _parse_trusted_news() -> set[str]:
-    """Parse TRUSTED_NEWS_DOMAINS setting into a set of lowercase domains."""
+    """Parse TRUSTED_NEWS_DOMAINS setting into a set of canonical domains."""
     settings = get_settings()
     raw = settings.TRUSTED_NEWS_DOMAINS or ""
-    return {d.strip().lower() for d in raw.split(",") if d.strip()}
+    return {canonical_domain(d) for d in raw.split(",") if d.strip()}
+
+
+def _domain_matches_set(domain: str, domain_set: set[str]) -> bool:
+    """Return True if canonical domain or its registrable domain is in domain_set."""
+    return domain in domain_set or registrable_domain(domain) in domain_set
+
+
+def _matches_tier1_tld(domain: str) -> bool:
+    """Return True if domain matches any configured tier-1 TLD pattern."""
+    for tld in _TIER1_TLDS:
+        if tld == ".ac.":
+            parts = domain.split(".")
+            if len(parts) >= 3 and parts[-2] == "ac" and len(parts[-1]) == 2 and parts[-1].isalpha():
+                return True
+        elif domain.endswith(tld):
+            return True
+    return False
 
 
 def is_denylisted(domain: str) -> bool:
-    """Return True if the domain is on the denylist."""
-    domain = (domain or "").lower().strip()
-    if domain.startswith("www."):
-        domain = domain[4:]
-    return domain in _parse_denylist()
+    """Return True if the domain (or its registrable domain) is on the denylist."""
+    domain = canonical_domain(domain)
+    if not domain:
+        return False
+    return _domain_matches_set(domain, _parse_denylist())
 
 
 def classify_tier(domain: str, denylisted: bool = False) -> int:
@@ -273,28 +294,25 @@ def classify_tier(domain: str, denylisted: bool = False) -> int:
 
     If denylisted, returns tier 3 (kept only when <2 sources would remain).
     """
-    domain = (domain or "").lower().strip()
-    if domain.startswith("www."):
-        domain = domain[4:]
+    domain = canonical_domain(domain)
 
-    if denylisted:
+    if denylisted or not domain:
         return 3
 
     # Tier 1: explicit tier-1 domains
-    if domain in _TIER1_DOMAINS:
+    if _domain_matches_set(domain, _TIER1_DOMAINS):
         return 1
 
-    # Tier 1: government/educational TLDs
-    for tld in _TIER1_TLDS:
-        if domain.endswith(tld):
-            return 1
+    # Tier 1: government/educational TLDs (including .ac.<cc> such as .ac.uk/.ac.in)
+    if _matches_tier1_tld(domain):
+        return 1
 
-    # Tier 1: trusted news domains from settings
-    if domain in _TRUSTED_NEWS_DOMAINS:
+    # Tier 1: trusted news domains from JSON data + TRUSTED_NEWS_DOMAINS setting
+    if _domain_matches_set(domain, _TRUSTED_NEWS_DOMAINS | _parse_trusted_news()):
         return 1
 
     # Tier 2: configured tier-2 domains (established news / fact-checkers)
-    if domain in _TIER2_DOMAINS:
+    if _domain_matches_set(domain, _TIER2_DOMAINS):
         return 2
 
     # Tier 3: everything else (unknown / unvetted)
@@ -347,14 +365,9 @@ def filter_and_rank_sources(
     else:
         kept = non_denylisted
 
-    # Sort by tier (ascending), then by published date (descending, most recent first)
-    def sort_key(src: dict[str, Any]) -> tuple[int, str]:
-        tier = src.get("tier", 3)
-        published = src.get("published") or ""
-        # Invert date string for descending sort (empty sorts last)
-        return (tier, "" if not published else published)
-
-    kept.sort(key=sort_key)
+    # Sort by tier (ascending), then by published date (descending, most recent first, empty last).
+    kept.sort(key=lambda src: src.get("published") or "", reverse=True)
+    kept.sort(key=lambda src: src.get("tier", 3))
     return kept
 
 

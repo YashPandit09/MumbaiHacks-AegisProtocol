@@ -119,7 +119,7 @@ class Settings(BaseSettings):
         "pinterest.com,quora.com,reddit.com,tiktok.com,youtube.com,"
         "atlas.org,brainly.com,chegg.com"
     )
-    # Comma-separated list of trusted news domains for tier-2 classification
+    # Comma-separated list of trusted news domains for tier-1 classification
     TRUSTED_NEWS_DOMAINS: str = Field(
         default="reuters.com,apnews.com,bbc.com,cnn.com,nytimes.com,"
         "theguardian.com,wsj.com,ft.com,economist.com,"
