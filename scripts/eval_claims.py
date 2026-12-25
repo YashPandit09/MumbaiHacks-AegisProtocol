@@ -1,19 +1,16 @@
 #!/usr/bin/env python3
 """AegisProtocol evaluation harness (Part G).
 
-Runs the claim pipeline over eval/claims.jsonl with fake LLM/search providers,
-validating verdicts against expected results and reporting per-tier accuracy.
+Runs the live claim pipeline over eval/claims.jsonl, validating verdicts
+against acceptable results and reporting per-tier accuracy.
 
-Hermetic: no real network, no real .env secrets. Fakes the LLM and search
-providers deterministically.
+Requires live mode: DEMO_MODE=false and a configured LLM_API_KEY. Exits with
+code 2 otherwise.
 
 Usage:
     python scripts/eval_claims.py [--limit N] [--pause-seconds FLOAT]
         [--judge-variant baseline|structured|structured_medium]
         [--tier-report]
-
-Exits non-zero if no real LLM_API_KEY is configured (unless DEMO_MODE=true)
-or if DEMO_MODE=true.
 """
 
 from __future__ import annotations
@@ -107,6 +104,29 @@ async def _eval_one_claim(claim: dict, variant: str) -> dict:
     }
 
 
+def _format_tier_report(results: list[dict]) -> list[str]:
+    """Compute per-tier accuracy lines across all evaluated claims (including failures)."""
+    tier_stats: dict[str, dict[str, int]] = {}
+    for r in results:
+        if r.get("status") == "ERROR":
+            continue
+        ev = r.get("evidence", [])
+        tiers = sorted({e.get("tier", 3) for e in ev})
+        tier_key = ",".join(str(t) for t in tiers) if tiers else "none"
+        if tier_key not in tier_stats:
+            tier_stats[tier_key] = {"passed": 0, "total": 0}
+        tier_stats[tier_key]["total"] += 1
+        if r.get("status") == "PASS":
+            tier_stats[tier_key]["passed"] += 1
+
+    lines = []
+    for tier_key in sorted(tier_stats.keys()):
+        stats = tier_stats[tier_key]
+        pct = 100.0 * stats["passed"] / stats["total"] if stats["total"] > 0 else 0.0
+        lines.append(f"  tiers=[{tier_key}]: {stats['passed']}/{stats['total']} ({pct:.1f}%)")
+    return lines
+
+
 async def main() -> int:
     parser = argparse.ArgumentParser(description="AegisProtocol claim evaluation harness")
     parser.add_argument("--limit", type=int, default=None, help="Max number of claims to evaluate")
@@ -115,9 +135,10 @@ async def main() -> int:
     parser.add_argument("--tier-report", action="store_true", help="Print per-tier accuracy breakdown")
     args = parser.parse_args()
 
-    _require_live_keys()
-
     os.environ["JUDGE_VARIANT"] = args.judge_variant
+    get_settings.cache_clear()
+
+    _require_live_keys()
 
     claims = _load_claims(args.limit)
     if not claims:
@@ -152,29 +173,15 @@ async def main() -> int:
         for r in results:
             if r["status"] == "FAIL":
                 print(f"  - id={r.get('id')} {r['claim'][:60]}... expected={r['expected']}, got={r['verdict']}")
+            elif r["status"] == "ERROR":
+                print(f"  - id={r.get('id')} {r['claim'][:60]}... ERROR: {r.get('error', 'unknown')}")
 
-    # Tier report if requested
     if args.tier_report:
         print(f"\n{'='*70}")
         print("TIER REPORT (by evidence tier composition)")
         print(f"{'='*70}")
-        tier_stats: dict[str, dict[str, int]] = {}
-        for r in results:
-            if r["status"] != "PASS":
-                continue
-            ev = r.get("evidence", [])
-            tiers = sorted({e.get("tier", 3) for e in ev})
-            tier_key = ",".join(str(t) for t in tiers) if tiers else "none"
-            if tier_key not in tier_stats:
-                tier_stats[tier_key] = {"passed": 0, "total": 0}
-            tier_stats[tier_key]["total"] += 1
-            if r["verdict"] in r.get("acceptable", [r.get("expected")]):
-                tier_stats[tier_key]["passed"] += 1
-
-        for tier_key in sorted(tier_stats.keys()):
-            stats = tier_stats[tier_key]
-            pct = 100.0 * stats["passed"] / stats["total"] if stats["total"] > 0 else 0
-            print(f"  tiers=[{tier_key}]: {stats['passed']}/{stats['total']} ({pct:.1f}%)")
+        for line in _format_tier_report(results):
+            print(line)
 
     return 0 if failed == 0 else 1
 
