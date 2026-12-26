@@ -2,11 +2,25 @@
 
 > **Top 10% — Mumbai Hacks** | Production-hardened FastAPI multi-agent platform for evidence-grounded claim verification, prompt-injection defense, and stock-anomaly correlation.
 
+[![CI](https://github.com/YashPandit09/MumbaiHacks-AegisProtocol/actions/workflows/ci.yml/badge.svg)](https://github.com/YashPandit09/MumbaiHacks-AegisProtocol/actions/workflows/ci.yml)
 ![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-blue)
 ![FastAPI](https://img.shields.io/badge/FastAPI-API%20%2B%20UI-009688)
-![Tests](https://img.shields.io/badge/tests-191%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-194%20passing-brightgreen)
 ![Lint](https://img.shields.io/badge/ruff-clean-brightgreen)
+![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)
 ![Dependencies](https://img.shields.io/badge/deps-hash--locked-informational)
+
+---
+
+## Preview
+
+| Home | Live Claims Dashboard |
+|---|---|
+| ![Home](docs/assets/home.png) | ![Live Claims Dashboard](docs/assets/dashboard.png) |
+
+| Submit Claim | Scout Agent (Market Watchdog) |
+|---|---|
+| ![Submit Claim](docs/assets/submit.png) | ![Scout Agent](docs/assets/scout-agent.png) |
 
 ---
 
@@ -51,8 +65,8 @@ flowchart LR
 |---|---|
 | **Grounded Verification** | Query generation → concurrent search → canonical URL/domain dedupe (max 2/domain) → denylist & tier ranking (`.gov`, `.edu`, `.ac.<cc>`, fact-checkers, `TRUSTED_NEWS_DOMAINS`) → structured Pydantic judge (`bearing` → `stance`) → hallucinated-citation stripping → deterministic confidence caps. |
 | **LLM Reliability** | Single OpenAI-compatible client (`openai/gpt-oss-120b` primary, `20b` fallback) with strict JSON schema sanitizer, `llm_capabilities.json` pre-routing, runtime `json_schema` → `json_object` downgrade cache, repair retry, shared 429 cooldown, and `LLMMetrics` tracking. |
-| **Security Hardening** | Strict CORS (refuses `*` in production), per-IP sliding-window rate limiter (`429` + `Retry-After`), 1 MiB body limit (`413`), `X-Content-Type-Options` / `X-Frame-Options` / `Referrer-Policy` headers, secret redaction + log/stdout/stderr canary scanning, zero inline event handlers, SRI-pinned Chart.js, XSS lint test suite. |
-| **Verification & Testing** | **191 hermetic pytest tests** (network-guarded, fake LLM/search), 4-config route smoke harness (`scripts/smoke_routes.py`), 7-section audit runner (`scripts/verify_all.py`), 21-claim evaluation set (`eval/claims.jsonl` including `Unverified` and prompt-injection cases), `ruff` + `compileall` CI workflow. |
+| **Security Hardening** | Strict CORS (refuses `*` in production), optional/production-fail-closed `ADMIN_API_KEY` auth (`401`/`503`) on mutating routes, per-IP sliding-window rate limiter (`429` + `Retry-After`), 1 MiB body limit (`413`), `X-Content-Type-Options` / `X-Frame-Options` / `Referrer-Policy` headers, secret redaction + log/stdout/stderr canary scanning, zero inline event handlers, SRI-pinned Chart.js, XSS lint test suite. |
+| **Verification & Testing** | **194 hermetic pytest tests** (network-guarded, fake LLM/search), 4-config route smoke harness (`scripts/smoke_routes.py`), 7-section audit runner (`scripts/verify_all.py`), 21-claim evaluation set (`eval/claims.jsonl` including `Unverified` and prompt-injection cases), `ruff` + `compileall` CI workflow. |
 
 ---
 
@@ -99,6 +113,14 @@ $env:DEMO_MODE="true"; uvicorn main:app --host 127.0.0.1 --port 8000
 | `http://127.0.0.1:8000/trending-agent` | Trending intelligence & sentiment feed |
 | `http://127.0.0.1:8000/api/docs` | Interactive OpenAPI / Swagger UI |
 
+*(Note: `/brandshield-agent` and `/personal-watch-agent` are currently preview/roadmap UI pages; their backing API routes are implemented under `/api/defense/generate` and `/api/personal/scan`.)*
+
+### Run with Docker
+```bash
+docker build -t aegisprotocol .
+docker run --rm -p 8000:8000 -e DEMO_MODE=true aegisprotocol
+```
+
 ### 3. Configure Live API Keys (Optional)
 
 Edit `.env` (gitignored — never commit real keys; see [docs/KEY_ROTATION.md](docs/KEY_ROTATION.md)):
@@ -114,7 +136,7 @@ Edit `.env` (gitignored — never commit real keys; see [docs/KEY_ROTATION.md](d
 | `TWILIO_*` | WhatsApp/SMS critical alerts | No | https://www.twilio.com/ |
 | `ALLOWED_ORIGINS` | Comma-separated CORS origins (`*` blocked in prod) | No | Default `http://localhost:8000` |
 | `DEMO_MODE` | Synthetic/labeled demo responses | No | `true` \| `false` |
-| `ADMIN_API_KEY` | Optional admin secret | No | `openssl rand -hex 32` |
+| `ADMIN_API_KEY` | Protects mutating API routes (`X-API-Key` or `Bearer`); mandatory in production | No (required when `ENVIRONMENT=production`) | `openssl rand -hex 32` |
 
 To initialize Supabase tables, run `backend/setup_aegis_db.sql` (see [SUPABASE_SCHEMA.md](SUPABASE_SCHEMA.md)) or `python scripts/setup_database.py`.
 
@@ -125,7 +147,7 @@ To initialize Supabase tables, run `backend/setup_aegis_db.sql` (see [SUPABASE_S
 ```bash
 ruff check backend scripts tests
 python -m compileall -q backend scripts tests
-pytest -q                                 # 191 hermetic tests (no live network / .env)
+pytest -q                                 # 194 hermetic tests (no live network / .env)
 python scripts/smoke_routes.py            # 4-config route & error-contract smoke tests
 python scripts/verify_all.py              # 7-section audit (add --live with real API keys)
 python scripts/eval_claims.py --tier-report   # 21-claim live evaluation harness
