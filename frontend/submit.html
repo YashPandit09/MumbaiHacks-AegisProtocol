@@ -63,21 +63,19 @@
           Click any example below to auto-fill the form
         </p>
         <div class="examples-grid">
-          <div class="example-claim" onclick="fillExample('The Earth is flat and governments are hiding the truth.')">
+          <div class="example-claim" data-example="The Earth is flat and governments are hiding the truth.">
             "The Earth is flat and governments are hiding the truth."
           </div>
-          <div class="example-claim"
-            onclick="fillExample('Drinking 8 glasses of water a day is essential for everyone.')">
+          <div class="example-claim" data-example="Drinking 8 glasses of water a day is essential for everyone.">
             "Drinking 8 glasses of water a day is essential for everyone."
           </div>
-          <div class="example-claim" onclick="fillExample('Vaccines cause autism in children.')">
+          <div class="example-claim" data-example="Vaccines cause autism in children.">
             "Vaccines cause autism in children."
           </div>
-          <div class="example-claim"
-            onclick="fillExample('The Great Wall of China is visible from space with the naked eye.')">
+          <div class="example-claim" data-example="The Great Wall of China is visible from space with the naked eye.">
             "The Great Wall of China is visible from space with the naked eye."
           </div>
-          <div class="example-claim" onclick="fillExample('Humans only use 10% of their brain capacity.')">
+          <div class="example-claim" data-example="Humans only use 10% of their brain capacity.">
             "Humans only use 10% of their brain capacity."
           </div>
         </div>
@@ -259,6 +257,12 @@
       // Focus textarea
       claimTextArea.focus();
     };
+
+    document.querySelectorAll('.example-claim[data-example]').forEach((el) => {
+      el.addEventListener('click', () => {
+        window.fillExample(el.dataset.example || '');
+      });
+    });
   </script>
 </body>
 

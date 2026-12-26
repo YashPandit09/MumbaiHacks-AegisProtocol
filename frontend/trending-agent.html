@@ -9,7 +9,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="/dashboard.css">
-    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js" integrity="sha384-9nhczxUqK87bcKHh20fSQcTGD4qq5GhayNYSYWqwBkINBhOfQLg/P5HG5lF1urn4" crossorigin="anonymous"></script>
     <script src="/static/security.js" defer></script>
 </head>
 
@@ -33,17 +33,17 @@
             <div class="dark-card">
                 <h3>🎯 Monitored Assets</h3>
                 <div class="asset-list" id="assetList">
-                    <div class="asset-item active" onclick="selectAsset('Deepika Padukone')">
+                    <div class="asset-item active" data-asset="Deepika Padukone">
                         <span class="asset-icon">⭐</span> Deepika Padukone
                     </div>
-                    <div class="asset-item" onclick="selectAsset('Shah Rukh Khan')">
+                    <div class="asset-item" data-asset="Shah Rukh Khan">
                         <span class="asset-icon">⭐</span> Shah Rukh Khan
                     </div>
-                    <div class="asset-item" onclick="selectAsset('Jawan')">
+                    <div class="asset-item" data-asset="Jawan">
                         <span class="asset-icon">🎬</span> Jawan
                     </div>
                 </div>
-                <button class="add-asset-btn" onclick="showAddAssetModal()">+ Add Asset</button>
+                <button class="add-asset-btn" id="addAssetBtn">+ Add Asset</button>
             </div>
 
             <div class="dark-card mt-4">
@@ -60,7 +60,7 @@
                 <h1>🚨 Threat Intelligence Feed</h1>
                 <div class="controls">
                     <span id="currentAsset" class="badge">Deepika Padukone</span>
-                    <button class="refresh-btn" onclick="refreshFeed()">🔄 Refresh Scan</button>
+                    <button class="refresh-btn" id="refreshFeedBtn">🔄 Refresh Scan</button>
                 </div>
             </section>
 
@@ -173,6 +173,12 @@
         function showAddAssetModal() {
             alert('Add Asset feature coming soon!');
         }
+
+        document.querySelectorAll('.asset-item[data-asset]').forEach(el => {
+            el.addEventListener('click', () => selectAsset(el.dataset.asset || ''));
+        });
+        document.getElementById('addAssetBtn').addEventListener('click', showAddAssetModal);
+        document.getElementById('refreshFeedBtn').addEventListener('click', refreshFeed);
 
         refreshFeed();
     </script>
