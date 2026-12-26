@@ -830,6 +830,23 @@ input:focus {
   transform: translateY(0);
 }
 
+.evidence-section {
+  display: none;
+  margin-top: 0.75rem;
+}
+
+.claim-card.expanded .evidence-section {
+  display: block;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-reveal] {
+    opacity: 1;
+    transform: none;
+    transition: none;
+  }
+}
+
 /* Responsive */
 @media (max-width: 1024px) {
   .dashboard-container {
