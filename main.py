@@ -109,6 +109,9 @@ async def request_id_middleware(request, call_next):
     finally:
         reset_request_id()
     response.headers["X-Request-ID"] = rid
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     return response
 
 # Mount backend JSON API at /api

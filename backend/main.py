@@ -9,12 +9,16 @@ Routes are grouped into APIRouters under backend/routers/ and included here.
 The root main.py mounts this app at /api, so routes have no /api prefix.
 """
 
-import logging
-from contextlib import asynccontextmanager
 import asyncio
+from collections import defaultdict, deque
+from contextlib import asynccontextmanager
+import logging
+import time
+import uuid
+
 from fastapi import FastAPI, Request
-from starlette.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
+from starlette.middleware.gzip import GZipMiddleware
 
 from backend.config import (
     get_settings,
@@ -28,12 +32,27 @@ from backend.services.llm_client import LLMError
 # --- App startup config (read lazily via get_settings() in lifespan) ---
 logger = logging.getLogger(__name__)
 
+# --- Security limits (enforced on API routes) ---
+MAX_REQUEST_BODY_BYTES = 1_048_576  # 1 MiB
+RATE_LIMIT_REQUESTS = 120
+RATE_LIMIT_WINDOW_SECONDS = 60.0
+_MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+_RATE_LIMIT_EXEMPT_PATHS = frozenset({"/healthz", "/readyz", "/api/healthz", "/api/readyz"})
+_rate_limit_buckets: dict[str, deque[float]] = defaultdict(deque)
+
+
+def reset_rate_limiter() -> None:
+    """Clear in-memory rate-limit state (used by tests)."""
+    _rate_limit_buckets.clear()
+
+
 # Create app at module level
 app = FastAPI(
     title="Misinformation Detection API",
     description="API for detecting and fact-checking misinformation claims",
     version="2.0.0",
 )
+app.add_middleware(GZipMiddleware, minimum_size=500)
 
 
 @asynccontextmanager
@@ -65,11 +84,8 @@ async def lifespan(app: FastAPI):
         # that do not propagate to the root handler.
         logging.getLogger().addFilter(RequestIdFilter())
         logger.info("[Aegis] Config: %s", settings.safe_summary())
-
-        app.add_middleware(GZipMiddleware, minimum_size=500)
     except Exception as e:
         logger.warning("[Aegis] Could not load config summary: %s", e)
-        app.add_middleware(GZipMiddleware, minimum_size=500)
 
     # Warm dashboard cache in background (non-blocking, safe to fail)
     async def _warm_dashboard_cache():
@@ -132,10 +148,74 @@ async def llm_error_handler(request: Request, exc: LLMError):
 
 
 # ---------------------------------------------------------------------------
-# Request logging middleware
+# Request size limit, rate limiting, and logging middleware
 # ---------------------------------------------------------------------------
-import time  # noqa: E402
-import uuid  # noqa: E402
+
+
+@app.middleware("http")
+async def request_size_limit_middleware(request: Request, call_next):
+    """Reject oversized mutating API request bodies with HTTP 413."""
+    if request.method in _MUTATING_METHODS:
+        cl = request.headers.get("content-length")
+        if cl is not None:
+            try:
+                if int(cl) > MAX_REQUEST_BODY_BYTES:
+                    return JSONResponse(
+                        status_code=413,
+                        content={
+                            "detail": {
+                                "error": f"Request body exceeds {MAX_REQUEST_BODY_BYTES} bytes",
+                                "code": "payload_too_large",
+                            }
+                        },
+                    )
+            except ValueError:
+                pass
+        body = await request.body()
+        if len(body) > MAX_REQUEST_BODY_BYTES:
+            return JSONResponse(
+                status_code=413,
+                content={
+                    "detail": {
+                        "error": f"Request body exceeds {MAX_REQUEST_BODY_BYTES} bytes",
+                        "code": "payload_too_large",
+                    }
+                },
+            )
+    return await call_next(request)
+
+
+@app.middleware("http")
+async def rate_limit_middleware(request: Request, call_next):
+    """Per-IP sliding-window rate limit for mutating API routes."""
+    if (
+        request.method in _MUTATING_METHODS
+        and request.url.path not in _RATE_LIMIT_EXEMPT_PATHS
+    ):
+        now = time.monotonic()
+        cutoff = now - RATE_LIMIT_WINDOW_SECONDS
+        client_ip = request.client.host if request.client else "unknown"
+        if len(_rate_limit_buckets) > 10_000 and client_ip not in _rate_limit_buckets:
+            stale = [ip for ip, ts in _rate_limit_buckets.items() if not ts or ts[-1] <= cutoff]
+            for ip in stale:
+                _rate_limit_buckets.pop(ip, None)
+        bucket = _rate_limit_buckets[client_ip]
+        while bucket and bucket[0] <= cutoff:
+            bucket.popleft()
+        if len(bucket) >= RATE_LIMIT_REQUESTS:
+            retry_after = max(1, int(RATE_LIMIT_WINDOW_SECONDS - (now - bucket[0])) + 1)
+            return JSONResponse(
+                status_code=429,
+                headers={"Retry-After": str(retry_after)},
+                content={
+                    "detail": {
+                        "error": "Too many requests; please retry shortly.",
+                        "code": "rate_limited",
+                    }
+                },
+            )
+        bucket.append(now)
+    return await call_next(request)
 
 
 @app.middleware("http")

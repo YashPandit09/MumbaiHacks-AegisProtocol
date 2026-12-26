@@ -1240,8 +1240,21 @@ def section_6_security(live: bool = False) -> None:
         except Exception as e:
             record(sec, "6.2 CORS config", "WARN", f"Could not perform effective CORS check: {e}")
 
-        record(sec, "6.2 Rate limiting", "WARN", "No rate limiting middleware detected")
-        record(sec, "6.2 Request size limits", "WARN", "No request size limits configured")
+        backend_src = (REPO_ROOT / "backend" / "main.py").read_text(encoding="utf-8", errors="ignore")
+        if "rate_limit_middleware" in backend_src:
+            record(sec, "6.2 Rate limiting", "PASS", "Per-IP sliding-window rate limit middleware enabled on mutating API routes")
+        else:
+            record(sec, "6.2 Rate limiting", "WARN", "No rate limiting middleware detected")
+
+        oversized_resp = TestClient(root_app).post(
+            "/api/claims/submit",
+            content=b"{}",
+            headers={"Content-Type": "application/json", "Content-Length": str(2 * 1024 * 1024)},
+        )
+        if oversized_resp.status_code == 413:
+            record(sec, "6.2 Request size limits", "PASS", "Oversized API body rejected with HTTP 413")
+        else:
+            record(sec, "6.2 Request size limits", "WARN", f"Expected HTTP 413 for oversized Content-Length, got {oversized_resp.status_code}")
         record(sec, "6.2 /api/docs exposed", "INFO", f"/api/docs returns {docs_resp.status_code} (exposed)")
     except Exception as e:
         record(sec, "6.2 Security config", "FAIL", f"Exception: {e}")
@@ -1274,9 +1287,10 @@ def section_6_security(live: bool = False) -> None:
         for m in re.finditer(r'<script[^>]+src=["\']([^"\']+)["\']', text):
             src = m.group(1)
             if src.startswith("http") or src.startswith("//"):
-                external_scripts.append(f"{html_file.name}: {src}")
-                if "integrity=" not in text[m.start():m.end()+100]:
-                    external_scripts[-1] += " (no integrity attribute)"
+                tag_end = text.find(">", m.start())
+                tag = text[m.start():tag_end + 1] if tag_end != -1 else text[m.start():m.end() + 150]
+                if "integrity=" not in tag:
+                    external_scripts.append(f"{html_file.name}: {src} (no integrity attribute)")
 
     if inline_handlers:
         record(sec, "6.4 Inline event handlers", "WARN", "; ".join(inline_handlers[:5]), "Remove inline event handlers")
@@ -1286,7 +1300,7 @@ def section_6_security(live: bool = False) -> None:
     if external_scripts:
         record(sec, "6.4 External script/CDN includes", "WARN", "; ".join(external_scripts[:5]), "Add integrity attributes to external scripts")
     else:
-        record(sec, "6.4 External script/CDN includes", "PASS", "No external script includes found")
+        record(sec, "6.4 External script/CDN includes", "PASS", "All external script includes have SRI integrity attributes")
 
 
 # ---------------------------------------------------------------------------
