@@ -12,11 +12,11 @@
 - **Architected** an asynchronous FastAPI multi-agent system placing **Top 10% at Mumbai Hacks** that verifies claims via concurrent web grounding, correlates misinformation with stock volatility (Z-score + linear regression), and serves a 10-page real-time dashboard with zero-network demo mode.
 - **Engineered** a deterministic confidence-capping and source-quality pipeline (`www.`/`m.`/`amp.`/`mobile.` canonicalization, public-suffix domain matching, URL deduplication, `.gov`/`.edu`/`.ac.<cc>` & fact-checker tiering) that prevents duplicated or unvetted sources from inflating verdict confidence above `0.50–0.97` and drops hallucinated citation IDs.
 - **Built** a resilient OpenAI-compatible async LLM client with per-loop concurrency semaphores, shared HTTP 429 cooldown honoring `Retry-After`, recursive strict JSON schema sanitization, capability-table `json_schema` → `json_object` downgrade caching, repair retries, fallback model routing, and call/token/429 observability metrics.
-- **Hardened** production security with delimiter-neutralized prompt-injection defenses, XSS-linted DOM rendering, zero inline event handlers, SHA-384 SRI-pinned CDN assets, strict CORS, per-IP sliding-window rate limiting (`429`), 1 MiB body limits (`413`), secret redaction + log/stdout/stderr canary scanning, hash-locked dependencies (`pip-audit` clean), and **191 hermetic pytest tests** running in GitHub Actions CI.
+- **Hardened** production security with delimiter-neutralized prompt-injection defenses, XSS-linted DOM rendering, zero inline event handlers, SHA-384 SRI-pinned CDN assets, strict CORS, optional/production-fail-closed `ADMIN_API_KEY` auth (`401`/`503`), per-IP sliding-window rate limiting (`429`), 1 MiB body limits (`413`), secret redaction + log/stdout/stderr canary scanning, Docker packaging, hash-locked dependencies (`pip-audit` clean), and **194 hermetic pytest tests** running in GitHub Actions CI.
 
 **Shorter 2-bullet version (for tight 1-page resumes):**
 - Built **AegisProtocol** (**Top 10%, Mumbai Hacks**), a FastAPI multi-agent fact-checking and market-anomaly platform using grounded search, tier-weighted canonical-domain confidence capping, and a fault-tolerant OpenAI-compatible LLM client (strict JSON schema downgrade caching, 429 cooldowns, fallback routing).
-- Hardened end-to-end with prompt-injection delimiter escaping, XSS lint tests, SRI-verified assets, rate limiting/body caps, secret-leak canary scanning, hash-locked deps (`pip-audit` clean), and 191 hermetic pytest tests in GitHub Actions CI.
+- Hardened end-to-end with prompt-injection delimiter escaping, XSS lint tests, SRI-verified assets, `ADMIN_API_KEY` auth, rate limiting/body caps, secret-leak canary scanning, Docker packaging, hash-locked deps (`pip-audit` clean), and 194 hermetic pytest tests in GitHub Actions CI.
 
 ---
 
@@ -38,7 +38,7 @@
 4. Open `/submit` → click an example claim (clean event listeners, no inline `onclick`) and show the structured API flow + deduplication by claim hash.
 5. Open `/scout-agent` → analyze `DEMO.NS` (triggers synthetic `SIGMA_EVENT` with Z-score `-3.95`, zero external network calls).
 6. Open `/api/docs` → highlight clean error contracts (`413`, `422`, `429`, `502`, `503`, `504`), `/api/healthz`, and `/api/readyz`.
-7. *(Optional technical close)* Show `pytest -q` (191 passing, zero network) and `ruff check`.
+7. *(Optional technical close)* Show `pytest -q` (194 passing, zero network) and `ruff check`.
 
 ---
 
@@ -51,6 +51,6 @@
 - **"How do you handle LLM rate limits and provider schema quirks?"**
   An `asyncio.Semaphore` per event loop limits concurrency, HTTP 429 triggers a shared cooldown honoring `Retry-After`, `llm_capabilities.json` pre-routes models that reject strict `json_schema` directly to `json_object`, runtime rejections downgrade and cache per `(model, schema)`, and failures fall back once to `LLM_FALLBACK_MODEL`.
 - **"Why does your test suite pass without API keys or internet?"**
-  `tests/conftest.py` enforces a network guard and provides deterministic `FakeLLM`/`FakeSearch` fixtures, so all 191 tests are hermetic and reproducible in CI. Live E2E runs live separately behind `scripts/verify_all.py --live` and `scripts/eval_claims.py`.
+  `tests/conftest.py` enforces a network guard and provides deterministic `FakeLLM`/`FakeSearch` fixtures, so all 194 tests are hermetic and reproducible in CI. Live E2E runs live separately behind `scripts/verify_all.py --live` and `scripts/eval_claims.py`.
 - **"What would you build next at scale?"**
-  Move rate-limit buckets from in-memory to Redis for multi-worker deployments, run live evaluation sweeps across judge variants (`baseline` / `structured` / `structured_medium`) to publish real per-tier precision/recall in `docs/EVALUATION.md`, add authentication around mutating endpoints using `ADMIN_API_KEY`, and migrate `backend/db/database.py` timestamps from `datetime.utcnow()` to timezone-aware UTC.
+  Move rate-limit buckets from in-memory to Redis for multi-worker deployments, run live evaluation sweeps across judge variants (`baseline` / `structured` / `structured_medium`) to publish real per-tier precision/recall in `docs/EVALUATION.md`, and migrate `backend/db/database.py` timestamps from `datetime.utcnow()` to timezone-aware UTC.

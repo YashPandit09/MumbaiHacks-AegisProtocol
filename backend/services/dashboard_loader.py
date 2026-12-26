@@ -13,8 +13,34 @@ SAMPLE_PATH = DATA_DIR / "dashboard_sample.jsonl.gz"
 CACHE_TTL_SECONDS = 60
 
 
+_MOJIBAKE_MAP = (
+    ("â€œ", "\u201c"),
+    ("â€\x9d", "\u201d"),
+    ("â€™", "\u2019"),
+    ("â€˜", "\u2018"),
+    ("â€“", "\u2013"),
+    ("â€”", "\u2014"),
+    ("â€¦", "\u2026"),
+)
+
+
+def _fix_mojibake(text: object) -> str:
+    """Repair common UTF-8-decoded-as-cp1252 punctuation in WELFake headlines."""
+    s = str(text or "")
+    if "â€" not in s:
+        return s
+    for bad, good in _MOJIBAKE_MAP:
+        s = s.replace(bad, good)
+    return s
+
+
 def _load_sample() -> List[Dict[str, str]]:
-    """Load the pre-sampled dashboard claims from the gzip-compressed JSONL file."""
+    """Load the pre-sampled dashboard claims from the gzip-compressed JSONL file.
+
+    WELFake encodes 0 = reliable (True) and 1 = fake (False). Malformed rows
+    with any other label are skipped.
+    """
+    label_map = {"0": "True", "1": "False"}
     items: List[Dict[str, str]] = []
     if not SAMPLE_PATH.exists():
         logger.warning(f"[DashboardLoader] {SAMPLE_PATH} not found; returning empty list")
@@ -26,7 +52,11 @@ def _load_sample() -> List[Dict[str, str]]:
                 continue
             try:
                 obj = json.loads(line)
-                items.append({"claim": obj.get("claim", ""), "label": str(obj.get("label", ""))})
+                raw_label = str(obj.get("label", "")).strip()
+                verdict = label_map.get(raw_label)
+                if verdict is None:
+                    continue
+                items.append({"claim": _fix_mojibake(obj.get("claim", "")).strip(), "label": verdict})
             except json.JSONDecodeError as exc:
                 logger.warning(f"[DashboardLoader] Skipping malformed line: {exc}")
     return items
