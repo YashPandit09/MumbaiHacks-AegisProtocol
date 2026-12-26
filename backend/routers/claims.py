@@ -8,9 +8,10 @@ Endpoints (mounted under /api, no /api prefix here):
 
 import logging
 from typing import Optional
-from fastapi import APIRouter, BackgroundTasks, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel
 
+from backend.auth import require_admin_if_configured
 from backend.config import get_settings
 from backend.agents.claim_ingestion_agent import ClaimIngestionAgent
 from backend.db import database as db
@@ -48,7 +49,11 @@ def get_claim_ingestion_agent():
     return _claim_ingestion_agent
 
 
-@router.post("/claims/submit", response_model=ClaimSubmitResponse)
+@router.post(
+    "/claims/submit",
+    response_model=ClaimSubmitResponse,
+    dependencies=[Depends(require_admin_if_configured)],
+)
 async def submit_claim(request: ClaimSubmitRequest, background_tasks: BackgroundTasks):
     """Submit a claim for fact-checking.
 

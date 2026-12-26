@@ -101,11 +101,13 @@ SUPABASE_SERVICE_ROLE_KEY=your_key
 
 | HTTP Status | `detail.code` | Meaning |
 |---|---|---|
+| `401` | `unauthorized` | Invalid or missing `X-API-Key` / `Authorization: Bearer` when `ADMIN_API_KEY` is configured |
 | `413` | `payload_too_large` | Request body exceeds `MAX_REQUEST_BODY_BYTES` (1 MiB) |
 | `422` | `claim_too_long` | Claim text exceeds `MAX_CLAIM_CHARS` |
 | `429` | `rate_limited` | Per-IP sliding-window API rate limit exceeded (`Retry-After` set) |
 | `429` | `llm_rate_limited` | LLM provider rate limited after retries |
 | `502` | `llm_response_error` | LLM returned invalid JSON or unusable response after repair retry |
+| `503` | `admin_key_missing` | `ENVIRONMENT=production` (non-demo) requires `ADMIN_API_KEY` on mutating endpoints |
 | `503` | `llm_not_configured` | `LLM_API_KEY` is missing/placeholder and `DEMO_MODE=false` |
 | `503` | `llm_auth_failed` | `LLM_API_KEY` was rejected (HTTP 401/403) by the LLM provider |
 | `504` | `llm_timeout` | LLM provider timed out after retries |

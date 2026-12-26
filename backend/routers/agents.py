@@ -12,9 +12,10 @@ import logging
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from typing import Dict, List, Optional
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from backend.auth import require_admin_if_configured
 from backend.config import get_settings
 from backend.agents.scout_agent import (
     ScoutAgent,
@@ -99,7 +100,7 @@ class PersonalScanRequest(BaseModel):
     phone_number: Optional[str] = None
 
 
-@router.post("/trending/scan")
+@router.post("/trending/scan", dependencies=[Depends(require_admin_if_configured)])
 async def trending_scan(request: TrendingScanRequest):
     """Trigger the Bollywood Trending Agent ingestion pass.
 
@@ -214,7 +215,11 @@ async def get_trending_news():
         raise HTTPException(status_code=500, detail=f"Failed to fetch trending news: {str(e)}")
 
 
-@router.post("/scout/analyze", response_model=ScoutAnalyzeResponse)
+@router.post(
+    "/scout/analyze",
+    response_model=ScoutAnalyzeResponse,
+    dependencies=[Depends(require_admin_if_configured)],
+)
 async def analyze_stock_live(request: ScoutAnalyzeRequest):
     """Analyze any stock with real-time data and news.
 
@@ -330,7 +335,7 @@ async def analyze_stock_live(request: ScoutAnalyzeRequest):
         raise HTTPException(status_code=500, detail=f"Analysis failed: {str(e)}")
 
 
-@router.post("/personal/scan")
+@router.post("/personal/scan", dependencies=[Depends(require_admin_if_configured)])
 async def personal_watch_scan(request: PersonalScanRequest):
     """Trigger a Personal Watch scan for a VIP."""
     logger.info(f"[API] POST /personal/scan - VIP: {request.name}")
@@ -371,7 +376,7 @@ async def personal_watch_scan(request: PersonalScanRequest):
         raise HTTPException(status_code=500, detail=f"Scan failed: {str(e)}")
 
 
-@router.post("/defense/generate")
+@router.post("/defense/generate", dependencies=[Depends(require_admin_if_configured)])
 async def generate_defense_endpoint(request: DefenseRequest):
     """Generate a PR defense statement using the configured LLM."""
     logger.info("[API] POST /defense/generate")

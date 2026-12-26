@@ -93,3 +93,76 @@ def test_frontend_external_scripts_have_sri():
             if 'integrity="sha384-' not in tag or 'crossorigin="anonymous"' not in tag:
                 missing.append(f"{html_file.name}: {tag}")
     assert not missing, f"External scripts missing SRI/crossorigin: {missing}"
+
+
+def test_admin_api_key_enforced_when_configured(monkeypatch):
+    """When ADMIN_API_KEY is set, mutating routes require X-API-Key or Bearer token."""
+    from backend import auth as auth_mod
+    from backend.config import Settings
+
+    s = Settings(
+        _env_file=None,
+        DEMO_MODE=True,
+        ADMIN_API_KEY="test-admin-secret-key-123456",
+    )
+    monkeypatch.setattr(auth_mod, "get_settings", lambda: s)
+    backend_main.reset_rate_limiter()
+    client = TestClient(root_app)
+
+    # Missing key -> 401
+    r_missing = client.post("/api/claims/submit", json={"claim_text": "hello"})
+    assert r_missing.status_code == 401
+    assert r_missing.json()["detail"]["code"] == "unauthorized"
+
+    # Wrong key -> 401
+    r_wrong = client.post(
+        "/api/claims/submit",
+        json={"claim_text": "hello"},
+        headers={"X-API-Key": "wrong-key"},
+    )
+    assert r_wrong.status_code == 401
+
+    # Valid X-API-Key -> passes auth (not 401)
+    r_hdr = client.post(
+        "/api/claims/submit",
+        json={"claim_text": "hello"},
+        headers={"X-API-Key": "test-admin-secret-key-123456"},
+    )
+    assert r_hdr.status_code != 401
+
+    # Valid Authorization: Bearer -> passes auth (not 401)
+    r_bearer = client.post(
+        "/api/claims/submit",
+        json={"claim_text": "hello"},
+        headers={"Authorization": "Bearer test-admin-secret-key-123456"},
+    )
+    assert r_bearer.status_code != 401
+
+    # Health endpoint stays exempt
+    assert client.get("/api/healthz").status_code == 200
+
+
+def test_admin_api_key_fails_closed_in_production(monkeypatch):
+    """ENVIRONMENT=production (non-demo) without ADMIN_API_KEY returns HTTP 503."""
+    from backend import auth as auth_mod
+    from backend.config import Settings
+
+    s = Settings(_env_file=None, ENVIRONMENT="production", DEMO_MODE=False, ADMIN_API_KEY=None)
+    monkeypatch.setattr(auth_mod, "get_settings", lambda: s)
+    backend_main.reset_rate_limiter()
+    client = TestClient(root_app)
+
+    resp = client.post("/api/defense/generate", json={"rumor_text": "test"})
+    assert resp.status_code == 503
+    assert resp.json()["detail"]["code"] == "admin_key_missing"
+
+
+def test_dashboard_claims_verdicts_normalized():
+    """Dashboard API maps WELFake 0/1 labels to True/False (no raw ints/corrupt rows)."""
+    client = TestClient(root_app)
+    resp = client.get("/api/dashboard/claims?fresh=true")
+    assert resp.status_code == 200
+    items = resp.json()
+    assert len(items) > 0
+    for item in items:
+        assert item["verdict"] in ("True", "False"), f"Bad verdict: {item!r}"
