@@ -5,13 +5,28 @@ Monitors the web and social media for threats to VIP profiles.
 Detects impersonation, doxxing, and smear campaigns.
 """
 
+import asyncio
 import logging
-import os
+from datetime import timedelta
 from typing import Dict, List, Any, Optional
-from duckduckgo_search import DDGS
+from ddgs import DDGS
 from apify_client import ApifyClient
 
+from backend.config import get_settings
+
+
 logger = logging.getLogger(__name__)
+
+# Keep Apify / search client / ddgs / primp logging at WARNING (no noisy INFO logs)
+logging.getLogger("apify").setLevel(logging.WARNING)
+logging.getLogger("apify_client").setLevel(logging.WARNING)
+logging.getLogger("primp").setLevel(logging.WARNING)
+logging.getLogger("ddgs").setLevel(logging.WARNING)
+
+
+def _twitter_actor_id() -> str:
+    """Twitter actor id, configurable via APIFY_TWITTER_ACTOR env var."""
+    return get_settings().APIFY_TWITTER_ACTOR
 
 
 class PersonalWatchAgent:
@@ -28,12 +43,13 @@ class PersonalWatchAgent:
     def __init__(self):
         """Initialize the Personal Watch Agent."""
         # Apify client for Twitter scraping
-        apify_token = os.getenv("APIFY_TOKEN")
+        s = get_settings()
+        apify_token = s.APIFY_TOKEN.get_secret_value() if s.has_apify else None
         if apify_token:
             self.apify_client = ApifyClient(apify_token)
         else:
             self.apify_client = None
-            logger.warning("APIFY_TOKEN not found - Twitter search will be disabled")
+            logger.warning("APIFY_TOKEN not configured — Twitter search will be disabled")
         
         logger.info("Personal Watch Agent initialized")
     
@@ -96,7 +112,7 @@ class PersonalWatchAgent:
         
         try:
             logger.info(f"Searching Twitter for mentions of: {vip_name}")
-            
+
             # Build search query - exclude VIP's own posts
             if official_handle:
                 # Remove @ if present
@@ -104,33 +120,51 @@ class PersonalWatchAgent:
                 query = f'"{vip_name}" -from:{handle}'
             else:
                 query = f'"{vip_name}"'
-            
+
             logger.info(f"Twitter query: {query}")
-            
+
             # Run Apify Twitter scraper
-            actor = self.apify_client.actor("apidojo/tweet-scraper")
+            actor = self.apify_client.actor(_twitter_actor_id())
             run = actor.call(
                 run_input={
                     "searchTerms": [query],
                     "maxTweets": max_results,
                     "includeSearchTerms": True
                 },
-                timeout_secs=120
+                run_timeout=timedelta(seconds=120),
+                logger=None,
             )
-            
-            if not run or run.get("status") != "SUCCEEDED":
-                logger.error(f"Twitter scraper failed with status: {run.get('status') if run else 'No run'}")
-                return []
-            
+
+            if not run:
+                logger.error("Twitter scraper failed - no run information returned")
+                return [], "failed: apify_run_error"
+
+            status = run.status
+            status_message = run.status_message or ""
+            if status == "FAILED" and status_message and any(
+                token in status_message.lower()
+                for token in ("quota", "limit", "monthly")
+            ):
+                logger.error(f"Apify quota exceeded: {status_message}")
+                return [], "failed: apify_quota_exceeded"
+
+            if status != "SUCCEEDED":
+                logger.error(
+                    f"Twitter scraper failed with status: {status} {status_message}"
+                )
+                return [], "failed: apify_run_error"
+
             # Get results
-            dataset_id = run.get("defaultDatasetId")
+            dataset_id = run.default_dataset_id
             if not dataset_id:
                 logger.error("No dataset ID in Twitter scraper results")
-                return []
-            
+                return [], "failed: apify_run_error"
+
             dataset = self.apify_client.dataset(dataset_id)
-            items = dataset.list_items().get("items", [])
-            
+            result = dataset.list_items()
+            items = result.items if hasattr(result, "items") else []
+            items = items or []
+
             # Format results
             mentions = []
             for item in items:
@@ -142,110 +176,113 @@ class PersonalWatchAgent:
                     "likes": item.get("likeCount", 0),
                     "retweets": item.get("retweetCount", 0)
                 })
-            
+
             logger.info(f"Found {len(mentions)} Twitter mentions")
-            return mentions
-            
+            return mentions, "ok"
+
         except Exception as e:
-            logger.error(f"Error searching Twitter mentions: {str(e)}")
-            return []
+            logger.error(f"Error searching Twitter mentions: {type(e).__name__}")
+            return [], "failed: apify_run_error"
     
-    def scan(self, vip_profile: Dict[str, Any]) -> Dict[str, Any]:
-        """
-        Run a complete scan for a VIP profile.
-        
-        Args:
-            vip_profile: Dict containing VIP info (name, official_handles, etc.)
-            
-        Returns:
-            Dict containing all detected mentions and analyzed threats
-        """
+    async def scan_async(self, vip_profile: Dict[str, Any]) -> Dict[str, Any]:
+        """Async scan for a VIP profile using `analyze_security_risk_async`."""
         vip_name = vip_profile.get("name", "")
         official_handles = vip_profile.get("official_handles", {})
         twitter_handle = official_handles.get("twitter")
-        
+
         logger.info(f"🔍 Starting Personal Watch scan for: {vip_name}")
-        
-        # Step 1: Gather mentions from all sources
-        web_mentions = self.search_web_mentions(vip_name)
-        twitter_mentions = self.search_social_mentions(vip_name, twitter_handle)
-        
-        # Combine all mentions
-        all_mentions = web_mentions + twitter_mentions
-        
-        logger.info(f"Found {len(all_mentions)} total mentions ({len(web_mentions)} web, {len(twitter_mentions)} Twitter)")
-        
-        # Step 2: Analyze threats using Gemini
-        analyzed_threats = []
-        if all_mentions:
+
+        web_mentions: List[Dict[str, Any]] = []
+        twitter_mentions: List[Dict[str, Any]] = []
+        source_status: Dict[str, str] = {}
+
+        # web (duckduckgo)
+        try:
+            web_mentions = await asyncio.to_thread(
+                self.search_web_mentions, vip_name
+            )
+            source_status["web"] = (
+                "ok" if web_mentions else "failed: no items returned"
+            )
+        except Exception as exc:  # noqa: BLE001
+            source_status["web"] = f"failed: {type(exc).__name__}"
+            web_mentions = []
+
+        # twitter (Apify)
+        if not self.apify_client:
+            source_status["twitter"] = "skipped: not configured"
+        else:
             try:
-                from backend.services.intelligence import analyze_security_risk
-                logger.info(f"Analyzing security risks for {len(all_mentions)} mentions...")
-                analyzed_threats = analyze_security_risk(all_mentions, vip_name)
-                logger.info(f"Analysis complete: {len(analyzed_threats)} threats identified")
-            except Exception as e:
-                logger.error(f"Failed to analyze security risks: {str(e)}")
-        
-        # Step 3: Filter high-risk threats
-        high_risk_threats = [t for t in analyzed_threats if t.get('risk_level') == 'HIGH']
-        medium_risk_threats = [t for t in analyzed_threats if t.get('risk_level') == 'MEDIUM']
-        
-        logger.info(f"🚨 Risk summary: {len(high_risk_threats)} HIGH, {len(medium_risk_threats)} MEDIUM")
-        
-        # Step 4: Send alerts for HIGH risk threats
+                twitter_mentions, ts = await asyncio.to_thread(
+                    self.search_social_mentions, vip_name, twitter_handle
+                )
+                source_status["twitter"] = ts
+            except Exception as exc:  # noqa: BLE001
+                source_status["twitter"] = f"failed: {type(exc).__name__}"
+                twitter_mentions = []
+
+        all_mentions = web_mentions + twitter_mentions
+
+        analyzed_threats: List[Dict[str, Any]] = []
+        if all_mentions:
+            from backend.services.intelligence import analyze_security_risk_async
+
+            analyzed_threats = await analyze_security_risk_async(all_mentions, vip_name)
+
+        high_risk_threats = [t for t in analyzed_threats if t.get("risk_level") == "HIGH"]
+        medium_risk_threats = [t for t in analyzed_threats if t.get("risk_level") == "MEDIUM"]
+
         alerts_sent = 0
         if high_risk_threats and vip_profile.get("phone_number"):
             try:
                 from backend.services.notifier import send_security_alert
+
                 phone_number = vip_profile.get("phone_number")
-                
                 for threat in high_risk_threats:
-                    logger.warning(f"HIGH RISK THREAT: {threat.get('threat_type')} - {threat.get('reason')}")
-                    
-                    # Send WhatsApp alert
-                    content = threat.get('content', '') or threat.get('title', '')
-                    success = send_security_alert(
+                    content = threat.get("content", "") or threat.get("title", "")
+                    if send_security_alert(
                         to_number=phone_number,
-                        threat_type=threat.get('threat_type', 'UNKNOWN'),
+                        threat_type=threat.get("threat_type", "UNKNOWN"),
                         content_preview=content,
                         vip_name=vip_name,
-                        use_whatsapp=True
-                    )
-                    
-                    if success:
+                        use_whatsapp=True,
+                    ):
                         alerts_sent += 1
-                        
-                logger.info(f"📱 Sent {alerts_sent}/{len(high_risk_threats)} WhatsApp alerts")
-                
             except Exception as e:
                 logger.error(f"Failed to send alerts: {str(e)}")
-        
+
         return {
             "vip_name": vip_name,
             "total_mentions": len(all_mentions),
             "web_mentions": len(web_mentions),
             "twitter_mentions": len(twitter_mentions),
+            "source_status": source_status,
             "mentions": all_mentions,
             "threats": analyzed_threats,
             "high_risk_count": len(high_risk_threats),
             "medium_risk_count": len(medium_risk_threats),
-            "low_risk_count": len(analyzed_threats) - len(high_risk_threats) - len(medium_risk_threats),
-            "alerts_sent": alerts_sent
+            "low_risk_count": len(analyzed_threats)
+            - len(high_risk_threats)
+            - len(medium_risk_threats),
+            "alerts_sent": alerts_sent,
         }
+
+    def scan(self, vip_profile: Dict[str, Any]) -> Dict[str, Any]:
+        """Synchronous scan wrapper (safe outside an active event loop)."""
+        return asyncio.run(self.scan_async(vip_profile))
 
 
 # Global instance
 personal_watch_agent = PersonalWatchAgent()
 
 
+async def process_personal_watch_async(vip_profile: Dict[str, Any]) -> Dict[str, Any]:
+    """Async external interface for processing Personal Watch scans."""
+    return await personal_watch_agent.scan_async(vip_profile)
+
+
 def process_personal_watch(vip_profile: Dict[str, Any]) -> Dict[str, Any]:
     """
     External interface for processing Personal Watch scans.
-    
-    Args:
-        vip_profile: VIP profile dictionary
-        
-    Returns:
-        Scan results dictionary
     """
     return personal_watch_agent.scan(vip_profile)

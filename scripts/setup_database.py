@@ -5,7 +5,6 @@ Automatically creates all War Room tables in Supabase.
 """
 
 import os
-import requests
 from dotenv import load_dotenv
 
 # Load environment variables
@@ -48,17 +47,8 @@ def setup_database():
     # Split SQL into individual statements
     statements = [stmt.strip() for stmt in sql_content.split(';') if stmt.strip()]
     
-    headers = {
-        'apikey': supabase_key,
-        'Authorization': f'Bearer {supabase_key}',
-        'Content-Type': 'application/json',
-        'Prefer': 'return=minimal'
-    }
-    
     # Use Supabase's database query endpoint
-    sql_endpoint = f"{supabase_url}/rest/v1/rpc/query"
-    
-    success_count = 0
+    # Note: We'll use the Python client instead for reliability
     for i, statement in enumerate(statements, 1):
         if not statement:
             continue
@@ -66,7 +56,6 @@ def setup_database():
         # Execute via direct HTTP to PostgREST
         # Note: We'll use the Python client instead for reliability
         try:
-            from backend.db import database as db
             
             # Execute raw SQL if possible (requires proper permissions)
             print(f"   Executing statement {i}/{len(statements)}...")
@@ -74,7 +63,6 @@ def setup_database():
             # For table creation, we need to use Supabase client's query method
             # But since PostgREST doesn't support DDL, we need to show manual instructions
             
-            success_count += 1
         except Exception as e:
             print(f"   ⚠️  Statement {i}: {str(e)[:50]}")
     

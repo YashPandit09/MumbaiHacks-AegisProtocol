@@ -34,7 +34,6 @@ def check_database_connection():
         
         for table_name in tables:
             try:
-                response = db.supabase.table(table_name).select("*").limit(1).execute()
                 count_response = db.supabase.table(table_name).select("*", count="exact").execute()
                 total_rows = count_response.count if hasattr(count_response, 'count') else len(count_response.data or [])
                 
@@ -43,7 +42,7 @@ def check_database_connection():
                 
             except Exception as e:
                 print(f"❌ Table '{table_name}' error: {str(e)}")
-                print(f"   You may need to run setup_aegis_db.sql")
+                print("   You may need to run setup_aegis_db.sql")
                 return False
         
         print()

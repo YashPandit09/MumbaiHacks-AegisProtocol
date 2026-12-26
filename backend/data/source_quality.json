@@ -1,0 +1,69 @@
+{
+  "tier1_domains": [
+    "who.int",
+    "un.org",
+    "rbi.org.in",
+    "politifact.com",
+    "snopes.com",
+    "factcheck.org",
+    "boomlive.in",
+    "altnews.in",
+    "factly.in",
+    "reuters.com",
+    "apnews.com"
+  ],
+  "tier1_tlds": [
+    ".gov",
+    ".gov.in",
+    ".nic.in",
+    ".edu",
+    ".ac."
+  ],
+  "denylisted_domains": [
+    "facebook.com",
+    "instagram.com",
+    "linkedin.com",
+    "x.com",
+    "twitter.com",
+    "pinterest.com",
+    "quora.com",
+    "reddit.com",
+    "tiktok.com",
+    "youtube.com",
+    "atlas.org",
+    "brainly.com",
+    "chegg.com"
+  ],
+  "trusted_news_domains": [
+    "reuters.com",
+    "apnews.com",
+    "bbc.com",
+    "cnn.com",
+    "nytimes.com",
+    "theguardian.com",
+    "wsj.com",
+    "ft.com",
+    "economist.com",
+    "boomlive.in",
+    "altnews.in",
+    "factly.in",
+    "politifact.com",
+    "snopes.com",
+    "factcheck.org"
+  ],
+  "tier2_domains": [
+    "cbsnews.com",
+    "economictimes.indiatimes.com",
+    "cnbctv18.com",
+    "thehindu.com",
+    "indianexpress.com",
+    "hindustantimes.com",
+    "ndtv.com",
+    "timesofindia.indiatimes.com",
+    "livemint.com",
+    "business-standard.com",
+    "leadstories.com",
+    "usatoday.com",
+    "realclearscience.com"
+  ]
+}

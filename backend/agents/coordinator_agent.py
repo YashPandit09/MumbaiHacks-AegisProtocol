@@ -8,25 +8,28 @@ autonomous crisis response strategies using advanced AI reasoning.
 import asyncio
 import json
 import logging
-import os
 from datetime import datetime, timedelta
-from typing import Dict, List, Optional, Tuple
-from dotenv import load_dotenv
+from typing import Dict, List
 
-import google.generativeai as genai
+from pydantic import BaseModel
 
 from backend.agents.scout_agent import ScoutAgent
 from backend.agents.trending_agent import TrendingAgent
-
-# Load environment variables
-load_dotenv()
+from backend.config import get_settings
+from backend.services.llm_client import LLMNotConfigured, generate_json
+from backend.services.prompt_safety import wrap_untrusted
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# Configure Gemini
-genai.configure(api_key=os.getenv("GEMINI_API_KEY"))
+
+class CrisisResponseSchema(BaseModel):
+    """Structured crisis communication package."""
+
+    cease_desist: str
+    official_denial: str
+    ceo_alert: str
 
 
 class CoordinatorAgent:
@@ -43,36 +46,41 @@ class CoordinatorAgent:
     def __init__(self):
         """Initialize the Crisis Governor with all subsystems."""
         logger.info("🏛️ Initializing Strategic Crisis Governor...")
-        
+
         # Initialize AI agents
         self.scout = ScoutAgent()
         self.trending = TrendingAgent()
-        
+
         # High-reasoning model for crisis response (fast, economical)
-        self.response_model = genai.GenerativeModel('gemini-2.0-flash-lite')
-        
-        # Surveillance state
+        s = get_settings()
+        self._llm_api_key = s.LLM_API_KEY.get_secret_value() if s.has_llm else None
+
+        if self._llm_api_key:
+            logger.info(f"   Response AI: {s.LLM_MODEL} (configured via {s.LLM_BASE_URL})")
+        else:
+            logger.warning("   Response AI: LLM_API_KEY not configured — crisis responses will be degraded")
         self.surveillance_active = False
         self.monitored_tickers = []
-        
+
         # Event tracking
         self.active_threats = []
         self.verified_attacks = []
         self.response_history = []
-        
+
         logger.info("✅ Strategic Crisis Governor online")
-        logger.info(f"   Scout: Ready")
-        logger.info(f"   Trending: Ready")
-        logger.info(f"   Response AI: gemini-2.0-flash-lite")
+        logger.info("   Scout: Ready")
+        logger.info("   Trending: Ready")
+        logger.info(f"   Response AI: {s.LLM_MODEL}")
 
     def monitor_effectiveness(self):
         logger.info("[Coordinator] Running Impact Analysis...")
         active_battles = []
         try:
             from backend.db import database as db
-            if db.supabase:
+            sb = db.get_supabase_client()
+            if sb is not None:
                 cutoff = datetime.now() - timedelta(hours=2)
-                resp = db.supabase.table('deployed_measures').select('*').gte('deployed_at', cutoff.isoformat()).execute()
+                resp = sb.table('deployed_measures').select('*').gte('deployed_at', cutoff.isoformat()).execute()
                 active_battles = resp.data or []
         except Exception:
             active_battles = []
@@ -220,112 +228,61 @@ class CoordinatorAgent:
             'total_candidates': len(candidates)
         }
     
-    def generate_response(self, threat_data: Dict) -> Dict:
-        """
-        Generate autonomous crisis response strategies using Gemini AI.
-        
-        Creates three types of responses:
-        1. Cease & Desist (legal threat to misinformation source)
-        2. Official Denial (investor relations statement)
-        3. Internal Alert (CEO briefing)
-        
-        Args:
-            threat_data: Verified threat with headline and stock impact
-            
-        Returns:
-            Dict with three drafted responses
-        """
+    async def generate_response_async(self, threat_data: Dict) -> Dict:
+        """Generate autonomous crisis response strategies using `llm_client.generate_json`."""
         logger.info("🤖 AUTONOMOUS RESPONSE GENERATOR")
-        logger.info("="*80)
-        
+
         headline = threat_data.get('smoking_gun_headline', 'Unknown headline')
         ticker = threat_data.get('ticker', 'UNKNOWN')
         drop_percent = abs(threat_data.get('projected_loss', 0))
         panic_score = threat_data.get('panic_score', 0)
-        
-        # Extract company name from ticker
         company_name = ticker.replace('.NS', '').replace('.BO', '').replace('_', ' ')
-        
-        logger.info(f"📝 Generating response for: {company_name}")
-        logger.info(f"   Fake Headline: '{headline}'")
-        logger.info(f"   Stock Impact: -{drop_percent}%")
-        logger.info(f"   Panic Level: {panic_score}/100")
-        
-        # Construct prompt for Gemini
-        prompt = f"""You are a Crisis Communication Officer for {company_name}.
 
-SITUATION:
-A false news story has just gone viral and caused immediate market damage:
+        s = get_settings()
+        if not s.has_llm:
+            if s.DEMO_MODE:
+                return {
+                    'status': 'demo',
+                    'cease_desist': f"[DEMO] Cease & desist for {company_name} regarding: {headline}",
+                    'official_denial': f"[DEMO] Official denial: The story about {company_name} is false.",
+                    'ceo_alert': f"[DEMO] CEO alert: {company_name} stock impacted by misinformation",
+                    'generated_at': datetime.now().isoformat(),
+                    'demo': True,
+                }
+            raise LLMNotConfigured("LLM API is not configured. Set LLM_API_KEY.")
 
-- FALSE HEADLINE: "{headline}"
-- STOCK IMPACT: Stock dropped {drop_percent}% within minutes
-- PANIC SCORE: {panic_score}/100 (extremely high)
-- VERDICT: This is verified misinformation that caused financial harm
+        wrapped_headline = wrap_untrusted("headline", headline, max_chars=500)
+        prompt = (
+            f"You are a Crisis Communication Officer for {company_name}.\n\n"
+            f"SITUATION:\n"
+            f"- FALSE HEADLINE: \"{wrapped_headline}\"\n"
+            f"- STOCK IMPACT: Stock dropped {drop_percent}% within minutes\n"
+            f"- PANIC SCORE: {panic_score}/100\n\n"
+            "Draft THREE crisis responses:\n"
+            "1. cease_desist: Twitter/X reply (max 280 chars), firm legal warning.\n"
+            "2. official_denial: Investor Relations statement (2-3 sentences), calm and factual.\n"
+            "3. ceo_alert: Internal SMS (max 160 chars), urgent and concise."
+        )
+        parsed = await generate_json(
+            prompt,
+            CrisisResponseSchema,
+            system="Return strict JSON matching the schema.",
+        )
+        return {
+            'status': 'success',
+            'cease_desist': parsed.cease_desist,
+            'official_denial': parsed.official_denial,
+            'ceo_alert': parsed.ceo_alert,
+            'generated_at': datetime.now().isoformat(),
+        }
 
-YOUR TASK:
-Draft THREE crisis responses. Be professional, firm, and fact-based.
-
-1. CEASE & DESIST (Twitter/X reply to the source)
-   - Max 280 characters
-   - Firm legal warning tone
-   - Demand immediate retraction
-   
-2. OFFICIAL DENIAL (Investor Relations statement)
-   - 2-3 sentences
-   - Calm, factual tone
-   - Reassure investors with truth
-   
-3. CEO ALERT (Internal SMS to leadership)
-   - Max 160 characters
-   - Urgent but concise
-   - Key facts only
-
-Return ONLY valid JSON in this exact format:
-{{
-  "cease_desist": "<text>",
-  "official_denial": "<text>",
-  "ceo_alert": "<text>"
-}}"""
-
+    def generate_response(self, threat_data: Dict) -> Dict:
+        """Synchronous wrapper for `generate_response_async`."""
         try:
-            logger.info("🧠 Consulting Gemini AI for crisis response...")
-            response = self.response_model.generate_content(prompt)
-            result_text = response.text.strip()
-            
-            # Clean markdown formatting
-            if result_text.startswith('```json'):
-                result_text = result_text.split('```json')[1].split('```')[0].strip()
-            elif result_text.startswith('```'):
-                result_text = result_text.split('```')[1].split('```')[0].strip()
-            
-            responses = json.loads(result_text)
-            
-            logger.info("✅ Response generation complete")
-            logger.info("="*80)
-            logger.info("📢 CEASE & DESIST:")
-            logger.info(f"   {responses['cease_desist']}")
-            logger.info("")
-            logger.info("📰 OFFICIAL DENIAL:")
-            logger.info(f"   {responses['official_denial']}")
-            logger.info("")
-            logger.info("📱 CEO ALERT:")
-            logger.info(f"   {responses['ceo_alert']}")
-            logger.info("="*80)
-            
-            return {
-                'status': 'success',
-                'cease_desist': responses['cease_desist'],
-                'official_denial': responses['official_denial'],
-                'ceo_alert': responses['ceo_alert'],
-                'generated_at': datetime.now().isoformat()
-            }
-            
+            return asyncio.run(self.generate_response_async(threat_data))
         except Exception as e:
             logger.error(f"❌ Response generation failed: {str(e)}")
-            return {
-                'status': 'failed',
-                'error': str(e)
-            }
+            return {'status': 'failed', 'error': str(e)}
     
     def save_attack_package(self, attack_data: Dict):
         """
@@ -346,7 +303,8 @@ Return ONLY valid JSON in this exact format:
         
         try:
             from backend.db import database as db
-            if db.supabase:
+            sb = db.get_supabase_client()
+            if sb is not None:
                 payload = {
                     'event_id': attack_data.get('event_id'),
                     'ticker': attack_data.get('ticker'),
@@ -362,7 +320,7 @@ Return ONLY valid JSON in this exact format:
                     'responses': attack_data.get('responses'),
                     'response_deployed': False
                 }
-                db.supabase.table('verified_threats').insert(payload).execute()
+                sb.table('verified_threats').insert(payload).execute()
         except Exception:
             pass
         
@@ -371,30 +329,15 @@ Return ONLY valid JSON in this exact format:
         logger.info(f"✅ Attack package archived ({len(self.verified_attacks)} total)")
         logger.info("="*80)
     
-    def process_ticker(self, ticker: str) -> Dict:
-        """
-        Process a single ticker through the complete War Room pipeline.
-        
-        PIPELINE:
-        1. Scout Agent → Detect crashes
-        2. Trending Agent → Find misinformation
-        3. Correlate → Prove causation
-        4. Generate Response → Create countermeasures
-        5. Archive → Save to database
-        
-        Args:
-            ticker: Stock ticker to analyze
-            
-        Returns:
-            Complete analysis results
-        """
+    async def process_ticker_async(self, ticker: str) -> Dict:
+        """Async War Room pipeline for a single ticker."""
         logger.info("\n" + "="*80)
         logger.info(f"🏛️ WAR ROOM PIPELINE: {ticker}")
         logger.info("="*80)
         
         # STEP 1: RUN SCOUT AGENT
         logger.info("\n📊 STEP 1: FINANCIAL SURVEILLANCE")
-        scout_result = self.scout.process_task({'ticker': ticker})
+        scout_result = await self.scout.process_task({'ticker': ticker})
         
         if scout_result.get('status') != 'completed':
             logger.warning(f"⚠️ Scout failed: {scout_result.get('error')}")
@@ -407,11 +350,9 @@ Return ONLY valid JSON in this exact format:
         logger.info(f"   Z-Score: {stats.get('z_score')}")
         
         # Check for Sigma Event
-        # DEV OVERRIDE: Force crash mode for testing (create file FORCE_CRASH_TEST in project root)
         import os as _test_os
-        if _test_os.path.exists("FORCE_CRASH_TEST"):
+        if await asyncio.to_thread(_test_os.path.exists, "FORCE_CRASH_TEST"):
             logger.critical("🧪 FORCE CRASH TEST MODE ACTIVATED!")
-            logger.critical("   Simulating SIGMA_EVENT for testing purposes")
             volatility_status = "SIGMA_EVENT"
             stats['z_score'] = -2.5
             scout_result['current_price'] = 945.00
@@ -427,9 +368,6 @@ Return ONLY valid JSON in this exact format:
         
         # SIGMA EVENT DETECTED!
         logger.critical("\n🚨 SIGMA EVENT DETECTED!")
-        logger.critical(f"   Current Price: {scout_result.get('current_price')}")
-        logger.critical(f"   Z-Score: {stats.get('z_score')}")
-        logger.critical(f"   Projected Loss: {scout_result.get('prediction', {}).get('projected_loss')}%")
         
         # STEP 2: RUN TRENDING AGENT (HUNT MODE)
         logger.info("\n🔎 STEP 2: CONTENT INTELLIGENCE HUNT")
@@ -441,20 +379,13 @@ Return ONLY valid JSON in this exact format:
             'urgency_level': 'CRITICAL'
         }
         
-        trending_result = self.trending.process_task(trending_task)
+        trending_result = await self.trending.process_task_async(trending_task)
         
         if trending_result.get('status') != 'completed':
             logger.error(f"❌ Trending Agent failed: {trending_result.get('error')}")
             return {'status': 'trending_failed', 'result': trending_result}
         
-        logger.info(f"   Articles Found: {trending_result.get('articles_analyzed', 0)}")
-        logger.info(f"   Panic Score: {trending_result.get('panic_score', 0)}/100")
-        logger.info(f"   Smoking Gun: {trending_result.get('smoking_gun_found')}")
-        
         # STEP 3: CORRELATE EVENTS
-        logger.info("\n🔗 STEP 3: CAUSALITY CORRELATION")
-        
-        # Add panic score to stock data for correlation
         scout_result['panic_score'] = trending_result.get('panic_score', 0)
         scout_result['crash_timestamp'] = scout_result.get('timestamp')
         
@@ -464,28 +395,13 @@ Return ONLY valid JSON in this exact format:
         )
         
         if not correlation.get('smoking_gun_found'):
-            logger.info("ℹ️ No clear misinformation correlation - crash appears organic")
-            return {
-                'status': 'organic_crash',
-                'correlation': correlation
-            }
+            return {'status': 'organic_crash', 'correlation': correlation}
         
         confidence = correlation.get('correlation_confidence', 0)
-        
-        # Only proceed if high confidence
         if confidence < 80:
-            logger.info(f"⚠️ Confidence too low ({confidence}%) - manual review recommended")
-            return {
-                'status': 'low_confidence',
-                'correlation': correlation
-            }
-        
-        # HIGH CONFIDENCE CORRELATION CONFIRMED!
-        logger.critical("\n✅ HIGH CONFIDENCE CORRELATION!")
+            return {'status': 'low_confidence', 'correlation': correlation}
         
         # STEP 4: GENERATE CRISIS RESPONSE
-        logger.info("\n🤖 STEP 4: AUTONOMOUS RESPONSE GENERATION")
-        
         threat_data = {
             'ticker': ticker,
             'smoking_gun_headline': correlation['smoking_gun'].get('title'),
@@ -493,11 +409,9 @@ Return ONLY valid JSON in this exact format:
             'panic_score': trending_result.get('panic_score')
         }
         
-        responses = self.generate_response(threat_data)
+        responses = await self.generate_response_async(threat_data)
         
         # STEP 5: ARCHIVE ATTACK PACKAGE
-        logger.info("\n💾 STEP 5: ARCHIVING VERIFIED THREAT")
-        
         attack_package = {
             'event_id': f"{ticker}_{datetime.now().strftime('%Y%m%d_%H%M%S')}",
             'ticker': ticker,
@@ -517,15 +431,11 @@ Return ONLY valid JSON in this exact format:
         }
         
         self.save_attack_package(attack_package)
-        
-        logger.info("\n" + "="*80)
-        logger.info("🏁 WAR ROOM PIPELINE COMPLETE")
-        logger.info("="*80)
-        
-        return {
-            'status': 'attack_verified',
-            'attack_package': attack_package
-        }
+        return {'status': 'attack_verified', 'attack_package': attack_package}
+
+    def process_ticker(self, ticker: str) -> Dict:
+        """Synchronous War Room pipeline wrapper."""
+        return asyncio.run(self.process_ticker_async(ticker))
     
     def start_surveillance(self, tickers: List[str], interval: int = 300):
         """
@@ -597,11 +507,11 @@ def start_war_room(tickers: List[str], interval: int = 300):
 
 
 if __name__ == "__main__":
-    print("\n" + "="*80)
-    print("🏛️ STRATEGIC CRISIS GOVERNOR TEST")
-    print("="*80)
-    
+    logger.info("\n" + "=" * 80)
+    logger.info("🏛️ STRATEGIC CRISIS GOVERNOR TEST")
+    logger.info("=" * 80)
+
     # Test single scan
-    print("\n🧪 Testing single ticker scan...")
+    logger.info("\n🧪 Testing single ticker scan...")
     result = scan_ticker("RELIANCE.NS")
-    print(json.dumps(result, indent=2, default=str))
+    logger.info(json.dumps(result, indent=2, default=str))

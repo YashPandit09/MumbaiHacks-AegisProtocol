@@ -1,0 +1,25 @@
+[project]
+name = "aegisprotocol"
+requires-python = ">=3.12"
+
+[tool.ruff]
+target-version = "py312"
+src = ["backend", "scripts", "tests"]
+line-length = 100
+
+[tool.ruff.lint]
+select = [
+    "F",   # pyflakes: F401 unused import, F821 undefined name, F811 redefinition, etc.
+    "E9",  # syntax errors
+    "B006",  # mutable default argument
+    "B008",  # boolean positional argument in function call
+    "RUF006",  # asyncio call that should be awaited (catches unawaited coroutines)
+    "ASYNC100",  # no await in async function
+    "ASYNC240",  # async functions should not perform blocking os operations
+]
+ignore = []
+
+[tool.ruff.lint.per-file-ignores]
+"backend/db/database.py" = ["F821"]  # database layer: supabase referenced lazily; do not touch per project rules
+
+[tool.ruff.lint.flake8-tidy-imports]

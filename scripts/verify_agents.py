@@ -27,7 +27,7 @@ def test_scout_agent():
         result = scout.check_stock_impact("TATAMOTORS.NS")
         
         if result:
-            print(f"✅ Scout Agent functional")
+            print("✅ Scout Agent functional")
             print(f"   Ticker: {result.get('ticker')}")
             print(f"   Current Price: ₹{result.get('current_price', 0):.2f}")
             print(f"   Drop Percent: {result.get('drop_percent', 0):.2f}%")
@@ -61,7 +61,7 @@ async def test_trending_agent():
         })
         
         if result and result.get('status') == 'completed':
-            print(f"✅ Trending Agent functional")
+            print("✅ Trending Agent functional")
             print(f"   Mode: {result.get('mode')}")
             print(f"   Articles Analyzed: {result.get('articles_analyzed', 0)}")
             print(f"   Panic Score: {result.get('panic_score', 0)}/100")

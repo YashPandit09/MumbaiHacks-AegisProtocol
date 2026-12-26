@@ -1,271 +1,185 @@
 """
-Intelligence Service using Google Gemini.
-Handles sentiment analysis and threat detection for the Trending Agent.
+Intelligence Service using `backend.services.llm_client` (OpenAI-compatible API).
+
+Handles sentiment analysis, defense statement generation, and security risk
+analysis with Pydantic output schemas.
 """
-import os
+
+from __future__ import annotations
+
 import json
 import logging
-import time
-import google.generativeai as genai
-from typing import List, Dict, Any
+from typing import Any, Dict, List, Literal
+
+from pydantic import BaseModel, Field
+
+from backend.config import get_settings
+from backend.services.llm_client import LLMError, LLMNotConfigured, generate_json, generate_text
+from backend.services.prompt_safety import wrap_claim, wrap_untrusted
+from backend.services.search_client import SearchProvider, get_search_provider
 
 logger = logging.getLogger(__name__)
 
-# Load all available Gemini API keys
-GEMINI_KEYS = []
-for i in range(1, 4):  # Check for GEMINI_API_KEY, GEMINI_API_KEY_1, GEMINI_API_KEY_2
-    key_name = f"GEMINI_API_KEY_{i}" if i > 1 else "GEMINI_API_KEY"
-    key = os.getenv(key_name)
-    if key:
-        GEMINI_KEYS.append(key)
-        logger.info(f"Loaded {key_name}")
 
-if not GEMINI_KEYS:
-    logger.warning("No GEMINI_API_KEY found. Intelligence service will return mock data.")
-else:
-    logger.info(f"Loaded {len(GEMINI_KEYS)} Gemini API keys for load balancing")
+# ---------------------------------------------------------------------------
+# Pydantic schemas
+# ---------------------------------------------------------------------------
 
-# Round-robin counter for key rotation
-_key_index = 0
+class SentimentItemSchema(BaseModel):
+    sentiment_score: int = Field(ge=-100, le=100)
+    is_threat: bool
+    summary: str
 
-def get_next_api_key():
-    """Get the next API key in round-robin fashion."""
-    global _key_index
-    if not GEMINI_KEYS:
-        return None
-    key = GEMINI_KEYS[_key_index]
-    _key_index = (_key_index + 1) % len(GEMINI_KEYS)
-    return key
 
-# Configuration
-MAX_RETRIES = 3
-RETRY_DELAY = 2  # seconds
+class SentimentBatchSchema(BaseModel):
+    items: List[SentimentItemSchema]
 
-def analyze_sentiment(text_items: List[str]) -> List[Dict[str, Any]]:
-    """
-    Analyze a list of text items (headlines, captions) using Gemini Flash.
-    Returns a list of analysis results matching the input order.
-    Uses round-robin across available API keys for load balancing.
-    """
-    if not text_items:
-        return []
 
-    if not GEMINI_KEYS:
-        logger.warning("Skipping Gemini analysis (no keys). Returning neutral mocks.")
-        return [
-            {"sentiment_score": 0, "is_threat": False, "summary": "Analysis skipped (no key)"}
-            for _ in text_items
-        ]
+class SecurityThreatItemSchema(BaseModel):
+    index: int = Field(ge=1)
+    risk_level: Literal["HIGH", "MEDIUM", "LOW"]
+    threat_type: Literal["IMPERSONATION", "DOXXING", "SMEAR", "GENERAL"]
+    reason: str
+    content: str = ""
+    source: str = ""
 
-    for attempt in range(MAX_RETRIES):
-        try:
-            # Get next API key in rotation
-            api_key = get_next_api_key()
-            genai.configure(api_key=api_key)
-            logger.info(f"Using API key #{(_key_index % len(GEMINI_KEYS)) + 1} for sentiment analysis")
-            
-            model = genai.GenerativeModel('gemini-2.0-flash-lite')
-            
-            # Construct a batch prompt
-            prompt = """
-            You are a Bollywood Crisis Manager. Analyze the following social media posts/headlines.
-            For each item, determine:
-            1. sentiment_score: Integer from -100 (Extremely Negative/Hateful) to 100 (Extremely Positive).
-            2. is_threat: Boolean. True if it's a PR crisis, fake news, boycott call, or reputation damage. False if it's just news or gossip.
-            3. summary: A very short 5-word summary of the sentiment.
 
-            Input Items:
-            {items}
+class SecurityRiskBatchSchema(BaseModel):
+    threats: List[SecurityThreatItemSchema]
 
-            Return ONLY a raw JSON list of objects, one for each input item, in the exact same order.
-            Format:
-            [
-                {{"sentiment_score": -80, "is_threat": true, "summary": "Boycott campaign detected"}},
-                ...
-            ]
-            """.format(items=json.dumps(text_items))
 
-            response = model.generate_content(prompt)
-            
-            # Clean up response text to ensure valid JSON
-            response_text = response.text.strip()
-            if response_text.startswith("```json"):
-                response_text = response_text[7:-3].strip()
-            elif response_text.startswith("```"):
-                response_text = response_text[3:-3].strip()
-                
-            analysis_results = json.loads(response_text)
-            
-            # Validate length
-            if len(analysis_results) != len(text_items):
-                logger.warning(f"Gemini returned {len(analysis_results)} items, expected {len(text_items)}")
-                if len(analysis_results) < len(text_items):
-                    analysis_results.extend([{"sentiment_score": 0, "is_threat": False, "summary": "Incomplete analysis"}] * (len(text_items) - len(analysis_results)))
-                else:
-                    analysis_results = analysis_results[:len(text_items)]
-
-            logger.info(f"Successfully analyzed {len(text_items)} items")
-            return analysis_results
-
-        except json.JSONDecodeError as json_error:
-            logger.error(f"Failed to parse Gemini response as JSON (attempt {attempt + 1}/{MAX_RETRIES}): {json_error}")
-            if attempt < MAX_RETRIES - 1:
-                time.sleep(RETRY_DELAY * (attempt + 1))  # Exponential backoff
-                continue
-                
-        except Exception as e:
-            error_msg = str(e).lower()
-            if "quota" in error_msg or "rate limit" in error_msg:
-                logger.error(f"Gemini API rate limit hit (attempt {attempt + 1}/{MAX_RETRIES})")
-                if attempt < MAX_RETRIES - 1:
-                    time.sleep(RETRY_DELAY * (attempt + 1) * 2)  # Longer backoff for rate limits
-                    continue
-            else:
-                logger.error(f"Gemini analysis failed (attempt {attempt + 1}/{MAX_RETRIES}): {type(e).__name__} - {e}")
-                if attempt < MAX_RETRIES - 1:
-                    time.sleep(RETRY_DELAY * (attempt + 1))
-                    continue
-    
-    # All retries exhausted
-    logger.error(f"Gemini analysis failed after {MAX_RETRIES} attempts")
+def _demo_sentiment_items(text_items: List[str]) -> List[Dict[str, Any]]:
     return [
-        {"sentiment_score": 0, "is_threat": False, "summary": "Analysis failed"}
+        {
+            "sentiment_score": 0,
+            "is_threat": False,
+            "summary": "[DEMO] Analysis skipped (demo mode)",
+            "demo": True,
+        }
         for _ in text_items
     ]
 
-def generate_defense(rumor_text: str) -> str:
-    """
-    Generate a pre-bunking or denial statement for a rumor.
-    Uses round-robin across available API keys.
-    """
-    if not GEMINI_KEYS:
-        return "Gemini API Key missing. Cannot generate defense."
 
-    try:
-        # Get next API key in rotation
-        api_key = get_next_api_key()
-        genai.configure(api_key=api_key)
-        logger.info(f"Using API key #{(_key_index % len(GEMINI_KEYS)) + 1} for defense generation")
-        
-        model = genai.GenerativeModel('gemini-2.0-flash-lite')
-        prompt = f"""
-        You are a PR Crisis Manager for a top Bollywood Star. 
-        A malicious rumor is spreading: "{rumor_text}". 
-        
-        Draft a dignified, legal-sounding, yet firm denial tweet (max 280 chars). 
-        Do not sound defensive. Sound authoritative.
-        """
-        response = model.generate_content(prompt)
-        return response.text.strip()
-    except Exception as e:
-        logger.error(f"Defense generation failed: {e}")
-        return "Error generating defense statement."
+async def analyze_sentiment_async(text_items: List[str]) -> List[Dict[str, Any]]:
+    """Analyze a list of headlines/captions using `llm_client.generate_json`."""
+    if not text_items:
+        return []
+
+    s = get_settings()
+    if not s.has_llm:
+        if s.DEMO_MODE:
+            return _demo_sentiment_items(text_items)
+        raise LLMNotConfigured("LLM API is not configured. Set LLM_API_KEY.")
+
+    wrapped_items = wrap_untrusted("items", json.dumps(text_items), max_chars=4000)
+    prompt = (
+        "You are a Crisis Manager. Analyze each input post/headline below.\n"
+        "For each item, return:\n"
+        "- sentiment_score: integer from -100 (extremely negative) to 100 (extremely positive)\n"
+        "- is_threat: boolean (true if PR crisis, fake news, boycott call, or reputation damage)\n"
+        "- summary: concise 5-word summary\n\n"
+        f"Input Items ({len(text_items)} items, preserve exact order):\n"
+        f"{wrapped_items}"
+    )
+
+    parsed = await generate_json(
+        prompt,
+        SentimentBatchSchema,
+        system="Return strict JSON matching the schema with an 'items' list matching input order.",
+    )
+    results = [item.model_dump() for item in parsed.items]
+
+    if len(results) < len(text_items):
+        for _ in range(len(text_items) - len(results)):
+            results.append({"sentiment_score": 0, "is_threat": False, "summary": "No summary"})
+    return results[: len(text_items)]
 
 
-def analyze_security_risk(mentions: List[Dict[str, Any]], vip_name: str) -> List[Dict[str, Any]]:
-    """
-    Analyze mentions for security risks using Gemini.
-    
-    Args:
-        mentions: List of mentions (from web/social media)
-        vip_name: Name of the VIP being protected
-        
-    Returns:
-        List of analyzed threats with risk levels
-    """
+async def generate_defense_async(rumor_text: str) -> str:
+    """Generate a pre-bunking or denial statement using `llm_client.generate_text`."""
+    s = get_settings()
+    if not s.has_llm:
+        if s.DEMO_MODE:
+            return f"[DEMO] Defense statement for rumor: {rumor_text[:100]}..."
+        raise LLMNotConfigured("LLM API is not configured. Set LLM_API_KEY.")
+
+    wrapped_rumor = wrap_claim(rumor_text or "")
+    prompt = (
+        "You are a PR Crisis Manager. A malicious rumor is spreading inside <claim> tags.\n"
+        "Draft a dignified, legal-sounding, firm denial post (max 280 chars). "
+        "Do not sound defensive; sound authoritative.\n\n"
+        f"{wrapped_rumor}"
+    )
+    content = await generate_text(
+        prompt,
+        system="You draft concise, authoritative PR crisis responses.",
+        max_tokens=300,
+    )
+    return content.strip()
+
+
+async def analyze_security_risk_async(
+    mentions: List[Dict[str, Any]], vip_name: str
+) -> List[Dict[str, Any]]:
+    """Analyze mentions for VIP security risks using `llm_client.generate_json`."""
     if not mentions:
         return []
-    
-    if not GEMINI_KEYS:
-        logger.warning("Skipping security analysis (no keys). Returning empty list.")
-        return []
-    
+
+    s = get_settings()
+    if not s.has_llm:
+        if s.DEMO_MODE:
+            return [
+                {
+                    **mention,
+                    "risk_level": "LOW",
+                    "threat_type": "GENERAL",
+                    "reason": "[DEMO] LLM not configured — security analysis skipped",
+                    "demo": True,
+                }
+                for mention in mentions
+            ]
+        raise LLMNotConfigured("LLM API is not configured. Set LLM_API_KEY.")
+
+    mentions_text = []
+    for i, mention in enumerate(mentions):
+        content = mention.get("content", "") or mention.get("snippet", "") or mention.get("title", "")
+        source = mention.get("source", "Unknown")
+        wrapped_content = wrap_untrusted("content", content, max_chars=200)
+        mentions_text.append(f"{i + 1}. [{source}] {wrapped_content}")
+
+    prompt = (
+        f"You are an Executive Security Analyst protecting {vip_name}.\n"
+        "Analyze each numbered mention below and classify risk_level (HIGH, MEDIUM, LOW), "
+        "threat_type (IMPERSONATION, DOXXING, SMEAR, GENERAL), and reason.\n\n"
+        + "\n".join(mentions_text)
+    )
+
     try:
-        # Get next API key in rotation
-        api_key = get_next_api_key()
-        genai.configure(api_key=api_key)
-        logger.info(f"Using API key #{(_key_index % len(GEMINI_KEYS)) + 1} for security analysis")
-        
-        model = genai.GenerativeModel('gemini-2.0-flash-lite')
-        
-        # Prepare mentions for analysis
-        mentions_text = []
-        for i, mention in enumerate(mentions):
-            content = mention.get('content', '') or mention.get('snippet', '') or mention.get('title', '')
-            source = mention.get('source', 'Unknown')
-            mentions_text.append(f"{i+1}. [{source}] {content[:200]}")
-        
-        prompt = f"""
-        You are an Executive Security Analyst protecting {vip_name}.
-        Analyze these mentions and identify security threats:
+        parsed = await generate_json(
+            prompt,
+            SecurityRiskBatchSchema,
+            system="Return strict JSON matching the schema.",
+        )
+    except LLMError:
+        raise
 
-        {chr(10).join(mentions_text)}
-
-        For each mention, determine:
-        1. **risk_level**: HIGH, MEDIUM, or LOW
-        2. **threat_type**: IMPERSONATION, DOXXING, SMEAR, or GENERAL
-        3. **reason**: Brief explanation of the threat
-        4. **content**: The original content
-        5. **source**: Where it came from
-
-        Criteria:
-        - **IMPERSONATION (HIGH)**: Someone pretending to be {vip_name}, fake accounts, scam links
-        - **DOXXING (HIGH)**: Private info leaked (address, phone, family details)
-        - **SMEAR (MEDIUM/HIGH)**: Coordinated negative campaign, false accusations
-        - **GENERAL (LOW)**: Normal news, fan posts, neutral mentions
-
-        Return ONLY a JSON array of threat objects, one for each mention:
-        [
-            {{
-                "index": 1,
-                "risk_level": "HIGH",
-                "threat_type": "IMPERSONATION",
-                "reason": "Fake account claiming to be {vip_name}",
-                "content": "...",
-                "source": "Twitter"
-            }},
-            ...
-        ]
-        """
-        
-        response = model.generate_content(prompt)
-        
-        # Clean up response text
-        response_text = response.text.strip()
-        if response_text.startswith("```json"):
-            response_text = response_text[7:-3].strip()
-        elif response_text.startswith("```"):
-            response_text = response_text[3:-3].strip()
-        
-        threats = json.loads(response_text)
-        
-        # Merge with original mention data
-        analyzed_threats = []
-        for threat in threats:
-            idx = threat.get('index', 1) - 1
-            if 0 <= idx < len(mentions):
-                original = mentions[idx]
-                analyzed_threats.append({
+    analyzed_threats: List[Dict[str, Any]] = []
+    for threat in parsed.threats:
+        idx = threat.index - 1
+        if 0 <= idx < len(mentions):
+            original = mentions[idx]
+            analyzed_threats.append(
+                {
                     **original,
-                    'risk_level': threat.get('risk_level', 'LOW'),
-                    'threat_type': threat.get('threat_type', 'GENERAL'),
-                    'reason': threat.get('reason', 'No specific threat detected'),
-                    'analyzed': True
-                })
-        
-        logger.info(f"Analyzed {len(analyzed_threats)} threats")
-        return analyzed_threats
-        
-    except Exception as e:
-        logger.error(f"Security analysis failed: {str(e)}")
-        # Return mentions with default LOW risk
-        return [
-            {
-                **mention,
-                'risk_level': 'LOW',
-                'threat_type': 'GENERAL',
-                'reason': 'Analysis failed',
-                'analyzed': False
-            }
-            for mention in mentions
-        ]
+                    "risk_level": threat.risk_level,
+                    "threat_type": threat.threat_type,
+                    "reason": threat.reason,
+                    "analyzed": True,
+                }
+            )
+    return analyzed_threats
+
+
+def get_search_provider_instance() -> SearchProvider:
+    """Get the configured search provider instance."""
+    return get_search_provider()

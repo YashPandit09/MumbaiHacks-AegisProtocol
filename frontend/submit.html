@@ -8,10 +8,11 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="dashboard.css">
-  <link rel="stylesheet" href="theme-extras.css">
-  <script src="transitions.js" defer></script>
-  <script src="theme-interactive.js" defer></script>
+  <link rel="stylesheet" href="/static/dashboard.css">
+  <link rel="stylesheet" href="/static/theme-extras.css">
+  <script src="/static/transitions.js" defer></script>
+  <script src="/static/theme-interactive.js" defer></script>
+  <script src="/static/security.js" defer></script>
 </head>
 
 <body>
@@ -19,11 +20,11 @@
     <div class="nav-content">
       <div class="brand"><img src="/static/12.png" alt="Aegis Protocol" style="height: 60px;"></div>
       <nav class="nav-links">
-        <a href="index.html">Home</a>
-        <a href="agents.html">Agents</a>
-        <a href="about.html">About</a>
-        <a href="dashboard.html">Live Dashboard</a>
-        <a class="pill" href="submit.html">Submit Claim</a>
+        <a href="/">Home</a>
+        <a href="/agents">Agents</a>
+        <a href="/about">About</a>
+        <a href="/dashboard">Live Dashboard</a>
+        <a class="pill" href="/submit">Submit Claim</a>
         <!-- Dark Mode Toggle in Navbar -->
         <button class="theme-toggle-nav" id="themeToggle" aria-label="Toggle dark mode" title="Toggle dark/light mode">
           <span class="theme-icon">🌙</span>
@@ -62,21 +63,19 @@
           Click any example below to auto-fill the form
         </p>
         <div class="examples-grid">
-          <div class="example-claim" onclick="fillExample('The Earth is flat and governments are hiding the truth.')">
+          <div class="example-claim" data-example="The Earth is flat and governments are hiding the truth.">
             "The Earth is flat and governments are hiding the truth."
           </div>
-          <div class="example-claim"
-            onclick="fillExample('Drinking 8 glasses of water a day is essential for everyone.')">
+          <div class="example-claim" data-example="Drinking 8 glasses of water a day is essential for everyone.">
             "Drinking 8 glasses of water a day is essential for everyone."
           </div>
-          <div class="example-claim" onclick="fillExample('Vaccines cause autism in children.')">
+          <div class="example-claim" data-example="Vaccines cause autism in children.">
             "Vaccines cause autism in children."
           </div>
-          <div class="example-claim"
-            onclick="fillExample('The Great Wall of China is visible from space with the naked eye.')">
+          <div class="example-claim" data-example="The Great Wall of China is visible from space with the naked eye.">
             "The Great Wall of China is visible from space with the naked eye."
           </div>
-          <div class="example-claim" onclick="fillExample('Humans only use 10% of their brain capacity.')">
+          <div class="example-claim" data-example="Humans only use 10% of their brain capacity.">
             "Humans only use 10% of their brain capacity."
           </div>
         </div>
@@ -95,7 +94,7 @@
   </main>
 
   <script>
-    const API_BASE = 'http://127.0.0.1:8000';
+    const API_BASE = window.BACKEND_BASE || "/api";
     const form = document.getElementById('claimForm');
     const resultCard = document.getElementById('resultCard');
     const resultContent = document.getElementById('resultContent');
@@ -140,25 +139,59 @@
 
         if (data.is_new === false) {
           // Existing claim
-          resultContent.innerHTML = `
-            <div class="debug-banner info">
-              <p style="margin: 0;"><strong>ℹ️ This claim was already processed!</strong></p>
-              <p style="margin: 0.5rem 0 0 0;">Claim ID: <code>${data.claim_id}</code></p>
-              <p style="margin: 0.5rem 0 0 0;">Status: <span class="badge ${data.status === 'completed' ? 'badge-true' : ''}">${data.status}</span></p>
-            </div>
-          `;
+          resultContent.replaceChildren();
+          const banner = document.createElement('div');
+          banner.className = 'debug-banner info';
+          const p1 = document.createElement('p');
+          p1.style.margin = '0';
+          p1.textContent = 'ℹ️ This claim was already processed!';
+          banner.appendChild(p1);
+          const p2 = document.createElement('p');
+          p2.style.margin = '0.5rem 0 0 0';
+          p2.textContent = 'Claim ID: ';
+          const code = document.createElement('code');
+          code.textContent = data.claim_id;
+          p2.appendChild(code);
+          banner.appendChild(p2);
+          const p3 = document.createElement('p');
+          p3.style.margin = '0.5rem 0 0 0';
+          p3.textContent = 'Status: ';
+          const badge = document.createElement('span');
+          badge.className = 'badge ' + (data.status === 'completed' ? 'badge-true' : '');
+          badge.textContent = data.status;
+          p3.appendChild(badge);
+          banner.appendChild(p3);
+          resultContent.appendChild(banner);
         } else {
           // New claim
-          resultContent.innerHTML = `
-            <div class="debug-banner info">
-              <p style="margin: 0;"><strong>✅ Claim submitted successfully!</strong></p>
-              <p style="margin: 0.5rem 0 0 0;">Claim ID: <code>${data.claim_id}</code></p>
-              <p style="margin: 0.5rem 0 0 0;">Status: <span class="badge">${data.status}</span></p>
-              <p style="margin: 0.75rem 0 0 0; font-size: 0.875rem;">
-                Our AI agents are now analyzing your claim. This typically takes 10-30 seconds.
-              </p>
-            </div>
-          `;
+          resultContent.replaceChildren();
+          const banner = document.createElement('div');
+          banner.className = 'debug-banner info';
+          const p1 = document.createElement('p');
+          p1.style.margin = '0';
+          p1.textContent = '✅ Claim submitted successfully!';
+          banner.appendChild(p1);
+          const p2 = document.createElement('p');
+          p2.style.margin = '0.5rem 0 0 0';
+          p2.textContent = 'Claim ID: ';
+          const code2 = document.createElement('code');
+          code2.textContent = data.claim_id;
+          p2.appendChild(code2);
+          banner.appendChild(p2);
+          const p3 = document.createElement('p');
+          p3.style.margin = '0.5rem 0 0 0';
+          p3.textContent = 'Status: ';
+          const badge2 = document.createElement('span');
+          badge2.className = 'badge';
+          badge2.textContent = data.status;
+          p3.appendChild(badge2);
+          banner.appendChild(p3);
+          const p4 = document.createElement('p');
+          p4.style.margin = '0.75rem 0 0 0';
+          p4.style.fontSize = '0.875rem';
+          p4.textContent = 'Our AI agents are now analyzing your claim. This typically takes 10-30 seconds.';
+          banner.appendChild(p4);
+          resultContent.appendChild(banner);
         }
 
         resultActions.style.display = 'block';
@@ -168,11 +201,11 @@
 
       } catch (err) {
         resultCard.style.display = 'block';
-        resultContent.innerHTML = `
-          <div class="debug-banner error">
-            ❌ Error submitting claim: ${err.message}. Please try again.
-          </div>
-        `;
+        resultContent.replaceChildren();
+        const banner = document.createElement('div');
+        banner.className = 'debug-banner error';
+        banner.textContent = '❌ Error submitting claim: ' + escapeHtml(String(err.message)) + '. Please try again.';
+        resultContent.appendChild(banner);
         resultActions.style.display = 'none';
       } finally {
         submitBtn.disabled = false;
@@ -224,6 +257,12 @@
       // Focus textarea
       claimTextArea.focus();
     };
+
+    document.querySelectorAll('.example-claim[data-example]').forEach((el) => {
+      el.addEventListener('click', () => {
+        window.fillExample(el.dataset.example || '');
+      });
+    });
   </script>
 </body>
 
