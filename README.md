@@ -71,8 +71,8 @@ flowchart LR
 
 ### 1. Install
 ```bash
-git clone https://github.com/Shaunakrane914/Hacks.git
-cd Hacks
+git clone https://github.com/YashPandit09/MumbaiHacks-AegisProtocol.git
+cd MumbaiHacks-AegisProtocol
 python -m venv .venv
 source .venv/bin/activate   # Windows PowerShell: .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
