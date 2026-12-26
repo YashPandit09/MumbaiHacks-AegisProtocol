@@ -253,7 +253,10 @@ def demo_confidence() -> None:
 def pytest_and_lint() -> None:
     """g) pytest summary + durations, ruff, pip check, pip-audit."""
     section("G) PYTEST SUMMARY")
-    rc, out, err = run(["python", "-m", "pytest", "-q", "-p", "no:cacheprovider"])
+    if os.environ.get("STATE_REPORT_NESTED") == "1":
+        print("pytest / ruff / pip-audit: skipped (nested test run)")
+        return
+    rc, out, err = run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"])
     print(f"pytest -q: exit code {rc}")
     # Extract summary line
     for line in out.splitlines():
@@ -318,7 +321,7 @@ def eval_check() -> None:
     eval_script = REPO_ROOT / "scripts" / "eval_claims.py"
     if eval_script.exists():
         print(f"\neval/claims.py exists: {eval_script}")
-        rc, out, err = run(["python", "scripts/eval_claims.py", "--help"])
+        rc, out, err = run([sys.executable, "scripts/eval_claims.py", "--help"])
         print(f"--help output:\n{out[:2000] if out else '(no output)'}")
         if err.strip():
             print(f"stderr: {err.strip()[:200]}")
