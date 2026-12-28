@@ -10,12 +10,27 @@ from typing import Any, Callable, Dict, List, Optional
 import pytest
 
 from backend.config import Settings, _is_placeholder, get_settings
-from backend.services.search_client import SearchProvider, SearchResult, dedupe_and_normalize_results
+from backend.services.search_client import (
+    SearchProvider,
+    SearchResult,
+    dedupe_and_normalize_results,
+)
 
 
 # ---------------------------------------------------------------------------
 # Hermetic network guard (forbids all external network connections in tests)
 # ---------------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _reset_rate_limiter_per_test():
+    """Keep per-IP rate-limit buckets isolated across tests."""
+    from backend import main as backend_main
+
+    backend_main.reset_rate_limiter()
+    yield
+    backend_main.reset_rate_limiter()
+
 
 @pytest.fixture(autouse=True)
 def _block_external_network(monkeypatch):
@@ -114,6 +129,7 @@ def test_no_real_secrets_in_test_env():
 # FakeLLM & FakeSearch fixtures
 # ---------------------------------------------------------------------------
 
+
 class _FakeCompletions:
     def __init__(self, handler: Callable[[Dict[str, Any]], Any], calls: List[Dict[str, Any]]):
         self._handler = handler
@@ -139,9 +155,7 @@ class FakeLLMClient:
         self.calls: List[Dict[str, Any]] = []
         self._queue: List[Any] = list(responses or [])
         self._custom_handler: Optional[Callable[[Dict[str, Any]], Any]] = None
-        self.chat = SimpleNamespace(
-            completions=_FakeCompletions(self._dispatch, self.calls)
-        )
+        self.chat = SimpleNamespace(completions=_FakeCompletions(self._dispatch, self.calls))
 
     def set_handler(self, fn: Callable[[Dict[str, Any]], Any]) -> None:
         self._custom_handler = fn
@@ -175,9 +189,7 @@ class FakeSearchProvider(SearchProvider):
         self.error = error
         self.queries: List[str] = []
 
-    async def search(
-        self, query: str, max_results: Optional[int] = None
-    ) -> List[SearchResult]:
+    async def search(self, query: str, max_results: Optional[int] = None) -> List[SearchResult]:
         self.queries.append(query)
         if self.error is not None:
             raise self.error
