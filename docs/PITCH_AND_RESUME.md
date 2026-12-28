@@ -1,6 +1,6 @@
 # AegisProtocol — Pitch & Resume Kit
 
-> Everything in this document is grounded directly in the verified codebase (branch `prod-hardening`). No fabricated traffic, latency, or benchmark numbers are included — if you run `scripts/eval_claims.py --tier-report` with your live API keys, you can append your measured accuracy score to the bullets below.
+> Everything in this document is grounded directly in the verified codebase and live evaluation runs (`docs/EVALUATION.md`, 2026-12-28). Live accuracy (`baseline`: `20/21`, `95.2%`; `structured`: `19/21`, `90.5%` with automatic `20b` failover) and live Supabase E2E claim latency (`5.9s` avg across 3 held-out claims, `22/22` checks passed) were measured with `openai/gpt-oss-120b` / `20b` (Groq) + Tavily.
 
 ---
 
@@ -10,12 +10,12 @@
 *Python, FastAPI, Pydantic v2, OpenAI SDK (Groq), Tavily, DuckDuckGo, yfinance, Supabase, GitHub Actions*
 
 - **Architected** an asynchronous FastAPI multi-agent system placing **Top 10% at Mumbai Hacks** that verifies claims via concurrent web grounding, correlates misinformation with stock volatility (Z-score + linear regression), and serves a 10-page real-time dashboard with zero-network demo mode.
-- **Engineered** a deterministic confidence-capping and source-quality pipeline (`www.`/`m.`/`amp.`/`mobile.` canonicalization, public-suffix domain matching, URL deduplication, `.gov`/`.edu`/`.ac.<cc>` & fact-checker tiering) that prevents duplicated or unvetted sources from inflating verdict confidence above `0.50–0.97` and drops hallucinated citation IDs.
-- **Built** a resilient OpenAI-compatible async LLM client with per-loop concurrency semaphores, shared HTTP 429 cooldown honoring `Retry-After`, recursive strict JSON schema sanitization, capability-table `json_schema` → `json_object` downgrade caching, repair retries, fallback model routing, and call/token/429 observability metrics.
+- **Engineered** a deterministic confidence-capping and source-quality pipeline (`www.`/`m.`/`amp.`/`mobile.` canonicalization, public-suffix domain matching, URL deduplication, `.gov`/`.edu`/`.ac.<cc>` & fact-checker tiering) achieving **20/21 (95.2%) accuracy** on the 21-claim live evaluation harness (`baseline`; `9/9` on tier-1/tier-2-backed claims, prompt-injection case passed; `structured` scored `19/21` / `90.5%` with `20b` failover) while dropping hallucinated citation IDs and capping unvetted/duplicate evidence at `0.50–0.97`.
+- **Built** a resilient OpenAI-compatible async LLM client with per-loop concurrency semaphores, shared HTTP 429 cooldown honoring `Retry-After` (automatically recovering 31/31 rate-limit hits in `baseline` and failing over 17 calls to `openai/gpt-oss-20b` after `120b` hit Groq's `100 RPD` cap in `structured`), recursive strict JSON schema sanitization, capability-table `json_schema` → `json_object` downgrade caching, repair retries, fallback model routing, and call/token/429 observability metrics (`5.9s` avg claim E2E latency, `22/22` live Supabase checks, `0` schema downgrades).
 - **Hardened** production security with delimiter-neutralized prompt-injection defenses, XSS-linted DOM rendering, zero inline event handlers, SHA-384 SRI-pinned CDN assets, strict CORS, optional/production-fail-closed `ADMIN_API_KEY` auth (`401`/`503`), per-IP sliding-window rate limiting (`429`), 1 MiB body limits (`413`), secret redaction + log/stdout/stderr canary scanning, Docker packaging, hash-locked dependencies (`pip-audit` clean), and **194 hermetic pytest tests** running in GitHub Actions CI.
 
 **Shorter 2-bullet version (for tight 1-page resumes):**
-- Built **AegisProtocol** (**Top 10%, Mumbai Hacks**), a FastAPI multi-agent fact-checking and market-anomaly platform using grounded search, tier-weighted canonical-domain confidence capping, and a fault-tolerant OpenAI-compatible LLM client (strict JSON schema downgrade caching, 429 cooldowns, fallback routing).
+- Built **AegisProtocol** (**Top 10%, Mumbai Hacks**), a FastAPI multi-agent fact-checking and market-anomaly platform achieving **20/21 (95.2%) live eval accuracy** (`baseline`; `9/9` with tier-1/2 sources, `5.9s` avg live Supabase E2E latency) via grounded search, tier-weighted canonical-domain confidence capping, and a fault-tolerant LLM client (schema downgrade caching, 429 cooldowns, automatic `20b` fallback routing).
 - Hardened end-to-end with prompt-injection delimiter escaping, XSS lint tests, SRI-verified assets, `ADMIN_API_KEY` auth, rate limiting/body caps, secret-leak canary scanning, Docker packaging, hash-locked deps (`pip-audit` clean), and 194 hermetic pytest tests in GitHub Actions CI.
 
 ---
@@ -26,7 +26,7 @@
 >
 > We built **AegisProtocol** — which landed us in the **top 10% of Mumbai Hacks** — a grounded multi-agent defense platform built with FastAPI. When a claim comes in, it generates neutral search queries, retrieves and ranks live evidence by source tier, neutralizes untrusted `<claim>` and `<source>` delimiters against prompt injection, and strips any hallucinated citation IDs. Confidence is capped deterministically on distinct canonical domains — so three AMP mirrors of the same blog can never masquerade as independent proof.
 >
-> On top of verification, our **Scout Agent** monitors stock anomalies with Z-score and regression forecasting to spot rumor-driven crashes, while the dashboard ships with an instant demo mode, SRI-verified charts, and 191 automated hermetic tests. After the hackathon, I hardened it into a production-style service with rate limiting, payload caps, LLM schema-downgrade caching, secret-leak scanning, and GitHub Actions CI."
+> On top of verification, our **Scout Agent** monitors stock anomalies with Z-score and regression forecasting to spot rumor-driven crashes, while the dashboard ships with an instant demo mode, SRI-verified charts, and 194 automated hermetic tests. After the hackathon, I hardened it into a production-style service with rate limiting, payload caps, LLM schema-downgrade caching, secret-leak scanning, and GitHub Actions CI — and measured **95.2% accuracy (20/21)** on our live grounded evaluation harness."
 
 ---
 
@@ -53,4 +53,4 @@
 - **"Why does your test suite pass without API keys or internet?"**
   `tests/conftest.py` enforces a network guard and provides deterministic `FakeLLM`/`FakeSearch` fixtures, so all 194 tests are hermetic and reproducible in CI. Live E2E runs live separately behind `scripts/verify_all.py --live` and `scripts/eval_claims.py`.
 - **"What would you build next at scale?"**
-  Move rate-limit buckets from in-memory to Redis for multi-worker deployments, run live evaluation sweeps across judge variants (`baseline` / `structured` / `structured_medium`) to publish real per-tier precision/recall in `docs/EVALUATION.md`, and migrate `backend/db/database.py` timestamps from `datetime.utcnow()` to timezone-aware UTC.
+  Move rate-limit buckets from in-memory to Redis for multi-worker deployments, benchmark `structured_medium` once Groq's `100 RPD` cap resets (vs. measured `baseline` `20/21` / `95.2%` and `structured` `19/21` / `90.5%` in `docs/EVALUATION.md`), and migrate `backend/db/database.py` timestamps from `datetime.utcnow()` to timezone-aware UTC.

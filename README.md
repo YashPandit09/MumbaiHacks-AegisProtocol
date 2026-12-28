@@ -66,7 +66,7 @@ flowchart LR
 | **Grounded Verification** | Query generation → concurrent search → canonical URL/domain dedupe (max 2/domain) → denylist & tier ranking (`.gov`, `.edu`, `.ac.<cc>`, fact-checkers, `TRUSTED_NEWS_DOMAINS`) → structured Pydantic judge (`bearing` → `stance`) → hallucinated-citation stripping → deterministic confidence caps. |
 | **LLM Reliability** | Single OpenAI-compatible client (`openai/gpt-oss-120b` primary, `20b` fallback) with strict JSON schema sanitizer, `llm_capabilities.json` pre-routing, runtime `json_schema` → `json_object` downgrade cache, repair retry, shared 429 cooldown, and `LLMMetrics` tracking. |
 | **Security Hardening** | Strict CORS (refuses `*` in production), optional/production-fail-closed `ADMIN_API_KEY` auth (`401`/`503`) on mutating routes, per-IP sliding-window rate limiter (`429` + `Retry-After`), 1 MiB body limit (`413`), `X-Content-Type-Options` / `X-Frame-Options` / `Referrer-Policy` headers, secret redaction + log/stdout/stderr canary scanning, zero inline event handlers, SRI-pinned Chart.js, XSS lint test suite. |
-| **Verification & Testing** | **194 hermetic pytest tests** (network-guarded, fake LLM/search), 4-config route smoke harness (`scripts/smoke_routes.py`), 7-section audit runner (`scripts/verify_all.py`), 21-claim evaluation set (`eval/claims.jsonl` including `Unverified` and prompt-injection cases), `ruff` + `compileall` CI workflow. |
+| **Verification & Testing** | **20/21 (95.2%) live eval accuracy** (`eval/claims.jsonl`, `openai/gpt-oss-120b` + Tavily, `baseline`; `structured` scored `19/21` / `90.5%` with automatic `20b` failover after hitting Groq's `100 RPD` cap; prompt-injection case passed in both), **22/22 live Supabase E2E checks** (`5.9s` avg claim latency, `0` fallbacks/schema downgrades, `3` claims / `11` evidence rows persisted), **194 hermetic pytest tests** (network-guarded, fake LLM/search), 4-config route smoke harness (`scripts/smoke_routes.py`), 7-section audit runner (`scripts/verify_all.py`), `ruff` + `compileall` CI workflow. |
 
 ---
 
@@ -166,5 +166,5 @@ pip-compile --allow-unsafe --generate-hashes --output-file=requirements-dev.txt 
 - **Pitch & Resume Kit:** [docs/PITCH_AND_RESUME.md](docs/PITCH_AND_RESUME.md) — ready-to-use resume bullets, 60-second pitch, and architecture Q&A
 - **Endpoint Reference:** [ENDPOINTS_MAP.md](ENDPOINTS_MAP.md)
 - **Remediation & Audit Log:** [docs/H0-H5_REMEDIATION_REPORT.md](docs/H0-H5_REMEDIATION_REPORT.md) · [docs/AUDIT.md](docs/AUDIT.md)
-- **Evaluation Template:** [docs/EVALUATION.md](docs/EVALUATION.md)
+- **Evaluation Results:** [docs/EVALUATION.md](docs/EVALUATION.md) — `baseline` (`20/21`, `95.2%`) & `structured` (`19/21`, `90.5%`) live evals, per-tier breakdown, and live Supabase Section 5 E2E (`22/22`)
 - **Environment & Rotation:** [ENV_SETUP.md](ENV_SETUP.md) · [docs/KEY_ROTATION.md](docs/KEY_ROTATION.md)
