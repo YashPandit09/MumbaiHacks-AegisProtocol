@@ -481,6 +481,7 @@ async def test_b5_exceeding_max_wait_raises_429_with_retry_after(monkeypatch, fa
         sleeps.append(delay)
 
     monkeypatch.setattr(llm_client.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(llm_client.time, "monotonic", lambda: 1000.0)
     monkeypatch.setattr(
         llm_client,
         "get_settings",
