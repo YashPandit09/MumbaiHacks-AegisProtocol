@@ -219,6 +219,13 @@ class LogCaptureHandler(logging.Handler):
         self.records.clear()
 
 
+_OFFLINE_GUARD_LOG: Optional[Path] = None
+
+
+def _offline_guard_active() -> bool:
+    return _OFFLINE_GUARD_LOG is not None or os.environ.get("AEGIS_OFFLINE_GUARD") == "1"
+
+
 def run_cmd(
     cmd: List[str],
     capture: bool = True,
@@ -227,6 +234,12 @@ def run_cmd(
 ) -> Dict[str, Any]:
     import subprocess as _sp
 
+    effective_env = env
+    if _offline_guard_active():
+        from scripts.offline_guard import guard_env
+
+        effective_env = guard_env(env, _OFFLINE_GUARD_LOG)
+
     try:
         proc = _sp.run(
             cmd,
@@ -234,7 +247,7 @@ def run_cmd(
             text=True,
             timeout=timeout,
             errors="replace",
-            env=env,
+            env=effective_env,
         )
         return {
             "returncode": proc.returncode,
@@ -781,13 +794,23 @@ def section_3_structure(live: bool = False) -> None:
         ("AAPL;DROP", False),
         ("", False),
         ("A" * 100, False),
-        ("AAPL", True),
-        ("TATAMOTORS.NS", True),
+        ("ACME", True),
+        ("ACME.NS", True),
         ("DEMO.NS", True),
     ]
     ticker_fails = []
     try:
-        from backend.agents.scout_agent import TickerNotFound, _validate_ticker
+        from unittest.mock import patch
+
+        import pandas as pd
+
+        from backend.agents import scout_agent as scout_mod
+        from backend.agents.scout_agent import (
+            MarketDataUnavailable,
+            ScoutAgent,
+            TickerNotFound,
+            _validate_ticker,
+        )
 
         for ticker, should_pass in ticker_tests:
             try:
@@ -798,6 +821,40 @@ def section_3_structure(live: bool = False) -> None:
                 continue
             if not should_pass:
                 ticker_fails.append((ticker, "should fail but didn't"))
+
+        # Exercise ScoutAgent.process_task with faked yfinance responses only (no real tickers/network).
+        class _FakeTicker:
+            def __init__(self, symbol: str):
+                self.symbol = symbol
+
+            def history(self, period: str = "1d", interval: str = "1m"):
+                if self.symbol == "NOPE.NS":
+                    return pd.DataFrame()
+                if self.symbol == "FAIL.NS":
+                    raise ConnectionError("simulated network failure")
+                return pd.DataFrame({"Close": [100.0 + i * 0.2 for i in range(12)]})
+
+        saved_cache = dict(scout_mod._market_cache)
+        scout_mod._market_cache.clear()
+        try:
+            with patch.object(scout_mod.yf, "Ticker", _FakeTicker):
+                scout = ScoutAgent()
+                ok_res = asyncio.run(scout.process_task({"ticker": "ACME"}))
+                if ok_res.get("status") != "completed" or not ok_res.get("market_data_available"):
+                    ticker_fails.append(("ACME", f"unexpected fake valid result: {ok_res}"))
+                try:
+                    asyncio.run(scout.process_task({"ticker": "NOPE.NS"}))
+                    ticker_fails.append(("NOPE.NS", "expected error for unknown fake ticker"))
+                except (TickerNotFound, MarketDataUnavailable):
+                    pass
+                try:
+                    asyncio.run(scout.process_task({"ticker": "FAIL.NS"}))
+                    ticker_fails.append(("FAIL.NS", "expected MarketDataUnavailable on failure"))
+                except MarketDataUnavailable:
+                    pass
+        finally:
+            scout_mod._market_cache.clear()
+            scout_mod._market_cache.update(saved_cache)
     except Exception as e:
         record(sec, "3.4 Ticker regex validation", "FAIL", f"Exception: {e}")
         ticker_fails = [("scout_agent", "exception")]
@@ -806,7 +863,7 @@ def section_3_structure(live: bool = False) -> None:
             sec,
             "3.4 Ticker regex validation",
             "PASS",
-            "All ticker validation cases behave correctly",
+            "Regex + fake valid/unknown/failure Scout checks passed (no network)",
         )
     else:
         record(sec, "3.4 Ticker regex validation", "FAIL", "; ".join(str(t) for t in ticker_fails))
@@ -864,6 +921,10 @@ def section_3_structure(live: bool = False) -> None:
         hermetic_env["PORT"] = str(free_port)
         hermetic_env["NO_PROXY"] = "127.0.0.1,localhost"
         hermetic_env["no_proxy"] = "127.0.0.1,localhost"
+        if _offline_guard_active():
+            from scripts.offline_guard import guard_env
+
+            hermetic_env = guard_env(hermetic_env, _OFFLINE_GUARD_LOG)
 
         log_lines: List[str] = []
         proc = _sp.Popen(
@@ -1890,21 +1951,29 @@ def section_6_security(live: bool = False) -> None:
     except Exception as e:
         record(sec, "6.2 Security config", "FAIL", f"Exception: {e}")
 
-    pip_audit = run_cmd(
-        [sys.executable, "-m", "pip_audit", "-r", str(REPO_ROOT / "requirements.txt")],
-        capture=True,
-        timeout=120,
-    )
-    if pip_audit["returncode"] == 0:
-        record(sec, "6.3 pip-audit", "PASS", "No known vulnerabilities in requirements.txt")
-    else:
+    if _offline_guard_active():
         record(
             sec,
             "6.3 pip-audit",
-            "WARN",
-            pip_audit["stdout"][:300] + pip_audit["stderr"][:300],
-            "Review and upgrade vulnerable packages",
+            "INFO",
+            "Deferred in offline mode (run `python -m pip_audit -r requirements.txt` separately; CI runs it in its dedicated step)",
         )
+    else:
+        pip_audit = run_cmd(
+            [sys.executable, "-m", "pip_audit", "-r", str(REPO_ROOT / "requirements.txt")],
+            capture=True,
+            timeout=120,
+        )
+        if pip_audit["returncode"] == 0:
+            record(sec, "6.3 pip-audit", "PASS", "No known vulnerabilities in requirements.txt")
+        else:
+            record(
+                sec,
+                "6.3 pip-audit",
+                "WARN",
+                pip_audit["stdout"][:300] + pip_audit["stderr"][:300],
+                "Review and upgrade vulnerable packages",
+            )
 
     req_text = (REPO_ROOT / "requirements.txt").read_text()
     unpinned = []
@@ -2130,6 +2199,21 @@ def main() -> int:
         sections_to_run = list(SECTION_RUNNERS.keys())
 
     live_mode = args.live
+    global _OFFLINE_GUARD_LOG
+    offline_mode = not live_mode and all(
+        s in {"1", "2", "3", "4", "6", "7"} for s in sections_to_run
+    )
+    guard_log_path: Optional[Path] = None
+    if offline_mode:
+        import tempfile
+
+        from scripts.offline_guard import get_blocked_hosts, install_offline_guard
+
+        fd, tmp_name = tempfile.mkstemp(prefix="aegis-offline-guard-", suffix=".log")
+        os.close(fd)
+        guard_log_path = Path(tmp_name)
+        _OFFLINE_GUARD_LOG = guard_log_path
+        install_offline_guard(guard_log_path)
 
     print("=" * 70)
     print("AegisProtocol Verification Audit")
@@ -2137,12 +2221,36 @@ def main() -> int:
     print(f"Repo: {REPO_ROOT}")
     print(f"Sections: {', '.join(sections_to_run)}")
     print(f"Live mode: {live_mode}")
+    print(f"Offline guard: {offline_mode}")
     print()
 
-    for sec in sections_to_run:
-        if sec in SECTION_RUNNERS:
-            print(f"\n{'=' * 20} SECTION {sec} {'=' * 20}")
-            SECTION_RUNNERS[sec](live=live_mode)
+    try:
+        for sec in sections_to_run:
+            if sec in SECTION_RUNNERS:
+                print(f"\n{'=' * 20} SECTION {sec} {'=' * 20}")
+                SECTION_RUNNERS[sec](live=live_mode)
+
+        if offline_mode and guard_log_path is not None:
+            blocked = get_blocked_hosts(guard_log_path)
+            if blocked:
+                record(
+                    "0",
+                    "0.1 Offline network guard",
+                    "FAIL",
+                    f"Blocked {len(blocked)} outbound attempt(s): {', '.join(blocked[:10])}",
+                    "Replace outbound calls in offline sections with fakes",
+                )
+            else:
+                record(
+                    "0",
+                    "0.1 Offline network guard",
+                    "PASS",
+                    "0 outbound connection attempts blocked",
+                )
+    finally:
+        _OFFLINE_GUARD_LOG = None
+        if guard_log_path is not None:
+            guard_log_path.unlink(missing_ok=True)
 
     print("\n" + "=" * 70)
     print("SUMMARY TABLE")
