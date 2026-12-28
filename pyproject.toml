@@ -19,7 +19,4 @@ select = [
 ]
 ignore = []
 
-[tool.ruff.lint.per-file-ignores]
-"backend/db/database.py" = ["F821"]  # database layer: supabase referenced lazily; do not touch per project rules
-
 [tool.ruff.lint.flake8-tidy-imports]

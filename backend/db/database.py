@@ -15,7 +15,7 @@ from functools import lru_cache
 from typing import Dict, Optional, List, Any
 from supabase import create_client, Client
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 
 from backend.config import get_settings
 
@@ -23,8 +23,8 @@ from backend.config import get_settings
 # Configure logging
 logging.basicConfig(
     level=logging.INFO,
-    format='[%(asctime)s] %(levelname)s - %(message)s',
-    datefmt='%Y-%m-%d %H:%M:%S'
+    format="[%(asctime)s] %(levelname)s - %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
 )
 logger = logging.getLogger(__name__)
 
@@ -46,9 +46,7 @@ def get_supabase_client() -> Optional[Client]:
         logger.info("[Database] Supabase credentials not configured — using in-memory store")
         return None
     try:
-        client = create_client(
-            settings.SUPABASE_URL, settings.SUPABASE_SERVICE_ROLE_KEY
-        )
+        client = create_client(settings.SUPABASE_URL, settings.SUPABASE_SERVICE_ROLE_KEY)
         logger.info("[Database] Supabase client initialized successfully")
         return client
     except Exception as e:
@@ -64,24 +62,24 @@ def _get_supabase() -> Optional[Client]:
 def insert_claim(claim_hash: str, claim_text: str, normalized_text: str) -> Dict:
     """
     Insert a new claim into the database.
-    
+
     Args:
         claim_hash (str): SHA256 hash of the normalized claim text
         claim_text (str): Original claim text
         normalized_text (str): Normalized (lowercase, trimmed) claim text
-    
+
     Returns:
         Dict: The inserted claim row
-    
+
     Raises:
         Exception: If database operation fails
     """
     logger.info(f"[Database] Inserting claim with hash: {claim_hash}")
     logger.info(f"[Database] Claim text: {claim_text[:100]}...")
-    
+
     if not _get_supabase():
         claim_id = str(uuid.uuid4())
-        now = datetime.utcnow().isoformat()
+        now = datetime.now(timezone.utc).isoformat()
         row = {
             "id": claim_id,
             "claim_hash": claim_hash,
@@ -93,7 +91,7 @@ def insert_claim(claim_hash: str, claim_text: str, normalized_text: str) -> Dict
             "severity": None,
             "reasoning": None,
             "created_at": now,
-            "updated_at": now
+            "updated_at": now,
         }
         _mem_claims[claim_id] = row
         _mem_hash_index[claim_hash] = claim_id
@@ -108,7 +106,7 @@ def insert_claim(claim_hash: str, claim_text: str, normalized_text: str) -> Dict
             "verdict": None,
             "confidence": None,
             "severity": None,
-            "reasoning": None
+            "reasoning": None,
         }
         sb = _get_supabase()
         if sb is None:
@@ -130,18 +128,18 @@ def insert_claim(claim_hash: str, claim_text: str, normalized_text: str) -> Dict
 def get_claim_by_hash(claim_hash: str) -> Optional[Dict]:
     """
     Retrieve a claim by its hash.
-    
+
     Args:
         claim_hash (str): SHA256 hash of the claim
-    
+
     Returns:
         Optional[Dict]: Claim data or None if not found
-    
+
     Raises:
         Exception: If database operation fails
     """
     logger.info(f"[Database] Retrieving claim by hash: {claim_hash}")
-    
+
     if not _get_supabase():
         claim_id = _mem_hash_index.get(claim_hash)
         if claim_id and claim_id in _mem_claims:
@@ -169,18 +167,18 @@ def get_claim_by_hash(claim_hash: str) -> Optional[Dict]:
 def get_claim_by_id(claim_id: str) -> Optional[Dict]:
     """
     Retrieve a claim by its ID.
-    
+
     Args:
         claim_id (str): Claim ID (UUID or integer)
-    
+
     Returns:
         Optional[Dict]: Claim data or None if not found
-    
+
     Raises:
         Exception: If database operation fails
     """
     logger.info(f"[Database] Retrieving claim by ID: {claim_id}")
-    
+
     if not _get_supabase():
         row = _mem_claims.get(claim_id)
         if row:
@@ -208,20 +206,20 @@ def get_claim_by_id(claim_id: str) -> Optional[Dict]:
 def update_claim_status(claim_id: str, status: str, error: Optional[str] = None) -> Dict:
     """
     Update the status of a claim.
-    
+
     Args:
         claim_id (str): Claim ID
         status (str): New status (pending, in_progress, completed, failed)
         error (Optional[str]): Safe, user-readable error message (no stack traces)
-    
+
     Returns:
         Dict: Updated claim row
-    
+
     Raises:
         Exception: If database operation fails
     """
     logger.info(f"[Database] Updating claim {claim_id} status to: {status}")
-    
+
     if not _get_supabase():
         row = _mem_claims.get(claim_id)
         if not row:
@@ -229,7 +227,7 @@ def update_claim_status(claim_id: str, status: str, error: Optional[str] = None)
             logger.error(f"[Database] [Memory] {error_msg}")
             raise Exception(error_msg)
         row["status"] = status
-        row["updated_at"] = datetime.utcnow().isoformat()
+        row["updated_at"] = datetime.now(timezone.utc).isoformat()
         if error is not None:
             row["error_message"] = error
         logger.info(f"[Database] [Memory] Claim {claim_id} status updated successfully")
@@ -290,7 +288,7 @@ def update_claim_final_result(
 ) -> Dict:
     """
     Update a claim with final investigation results.
-    
+
     Args:
         claim_id (str): Claim ID
         verdict (str): Final verdict (True, False, Misleading, Unverified)
@@ -299,17 +297,17 @@ def update_claim_final_result(
         reasoning (str): Explanation for the verdict
         search_provider (Optional[str]): Active search provider used for grounding
         grounded (Optional[bool]): Whether the verdict is grounded in retrieved sources
-    
+
     Returns:
         Dict: Updated claim row
-    
+
     Raises:
         Exception: If database operation fails
     """
     global _missing_claim_cols_warned
     logger.info(f"[Database] Updating claim {claim_id} with final results")
     logger.info(f"[Database] Verdict: {verdict}, Confidence: {confidence}, Severity: {severity}")
-    
+
     if not _get_supabase():
         row = _mem_claims.get(claim_id)
         if not row:
@@ -325,7 +323,7 @@ def update_claim_final_result(
         if grounded is not None:
             row["grounded"] = grounded
         row["status"] = "completed"
-        row["updated_at"] = datetime.utcnow().isoformat()
+        row["updated_at"] = datetime.now(timezone.utc).isoformat()
         logger.info(f"[Database] [Memory] Claim {claim_id} updated with final results successfully")
         return row
     sb = _get_supabase()
@@ -350,11 +348,13 @@ def update_claim_final_result(
                 "column" in str(col_err).lower() or "schema" in str(col_err).lower()
             ):
                 if not _missing_claim_cols_warned:
-                    logger.warning(f"[Database] claims optional columns missing ({col_err}) — storing without them")
+                    logger.warning(
+                        f"[Database] claims optional columns missing ({col_err}) — storing without them"
+                    )
                     _missing_claim_cols_warned = True
                 payload.pop("search_provider", None)
                 payload.pop("grounded", None)
-                response = supabase.table("claims").update(payload).eq("id", claim_id).execute()
+                response = sb.table("claims").update(payload).eq("id", claim_id).execute()
             else:
                 raise
         if not response.data:
@@ -404,11 +404,13 @@ def insert_evidence_bulk(
                 "title": item.get("title") or "",
                 "summary": item.get("summary", ""),
                 "stance": _from_db_stance(item.get("stance")),
-                "created_at": datetime.utcnow().isoformat(),
+                "created_at": datetime.now(timezone.utc).isoformat(),
             }
             _mem_evidence.setdefault(claim_id, []).append(ev)
             inserted.append(ev)
-        logger.info(f"[Database] [Memory] Inserted {len(inserted)} evidence items for claim {claim_id}")
+        logger.info(
+            f"[Database] [Memory] Inserted {len(inserted)} evidence items for claim {claim_id}"
+        )
         return inserted
 
     sb = _get_supabase()
@@ -452,41 +454,38 @@ def insert_evidence_bulk(
                 },
             ):
                 try:
-                    response = supabase.table("evidence").insert(fallback_data).execute()
+                    response = sb.table("evidence").insert(fallback_data).execute()
                     if response.data:
                         inserted.append(response.data[0])
                     break
                 except Exception:
                     continue
 
-    logger.info(f"[Database] Inserted {len(inserted)}/{len(items)} evidence items for claim {claim_id}")
+    logger.info(
+        f"[Database] Inserted {len(inserted)}/{len(items)} evidence items for claim {claim_id}"
+    )
     return inserted
 
 
-def insert_evidence(
-    claim_id: str,
-    source_url: Optional[str],
-    summary: str,
-    stance: str
-) -> Dict:
+def insert_evidence(claim_id: str, source_url: Optional[str], summary: str, stance: str) -> Dict:
     """
     Insert evidence for a claim.
-    
+
     Args:
         claim_id (str): Claim ID this evidence is associated with
         source_url (Optional[str]): URL of the evidence source
         summary (str): Summary of the evidence
         stance (str): Evidence stance (supporting, refuting, neutral)
-    
+
     Returns:
         Dict: The inserted evidence row
-    
+
     Raises:
         Exception: If database operation fails
     """
     logger.info(f"[Database] Inserting evidence for claim: {claim_id}")
     logger.info(f"[Database] Stance: {stance}, Source: {source_url or 'None'}")
-    
+
     if not _get_supabase():
         ev = {
             "id": str(uuid.uuid4()),
@@ -494,7 +493,7 @@ def insert_evidence(
             "source_url": source_url,
             "summary": summary,
             "stance": stance,
-            "created_at": datetime.utcnow().isoformat()
+            "created_at": datetime.now(timezone.utc).isoformat(),
         }
         _mem_evidence.setdefault(claim_id, []).append(ev)
         logger.info(f"[Database] [Memory] Evidence inserted successfully for claim {claim_id}")
@@ -514,7 +513,7 @@ def insert_evidence(
             "claim_id": claim_id,
             "source_url": source_url or "",
             "summary": summary,
-            "stance": stance_value
+            "stance": stance_value,
         }
         response = sb.table("evidence").insert(data).execute()
         if not response.data:
@@ -533,18 +532,18 @@ def insert_evidence(
 def get_evidence_by_claim_id(claim_id: str) -> List[Dict]:
     """
     Retrieve all evidence for a specific claim.
-    
+
     Args:
         claim_id (str): Claim ID
-    
+
     Returns:
         List[Dict]: List of evidence rows
-    
+
     Raises:
         Exception: If database operation fails
     """
     logger.info(f"[Database] Retrieving evidence for claim: {claim_id}")
-    
+
     if not _get_supabase():
         items = _mem_evidence.get(claim_id, [])
         logger.info(f"[Database] [Memory] Found {len(items)} evidence items for claim {claim_id}")
