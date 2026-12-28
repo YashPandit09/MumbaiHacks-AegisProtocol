@@ -54,8 +54,8 @@ def record(section: str, check: str, status: str, evidence: str = "", fix: str =
 
 def summary_table() -> str:
     lines = []
-    lines.append("| Section | PASS | FAIL | WARN | EXPECTED-FAIL | SKIP | NOT RUN |")
-    lines.append("|---------|------|------|------|---------------|------|---------|")
+    lines.append("| Section | PASS | FAIL | WARN | EXPECTED-FAIL | SKIP | NOT RUN | INFO | TOTAL |")
+    lines.append("|---------|------|------|------|---------------|------|---------|------|-------|")
     for sec in sorted({r["section"] for r in RESULTS}):
         sec_results = [r for r in RESULTS if r["section"] == sec]
         counts = {
@@ -65,10 +65,13 @@ def summary_table() -> str:
             "EXPECTED-FAIL": sum(1 for r in sec_results if r["status"] == "EXPECTED-FAIL"),
             "SKIP": sum(1 for r in sec_results if r["status"] == "SKIP"),
             "NOT RUN": sum(1 for r in sec_results if r["status"] == "NOT RUN"),
+            "INFO": sum(1 for r in sec_results if r["status"] == "INFO"),
         }
+        row_total = sum(counts.values())
         lines.append(
             f"| {sec} | {counts['PASS']} | {counts['FAIL']} | {counts['WARN']} | "
-            f"{counts['EXPECTED-FAIL']} | {counts['SKIP']} | {counts['NOT RUN']} |"
+            f"{counts['EXPECTED-FAIL']} | {counts['SKIP']} | {counts['NOT RUN']} | "
+            f"{counts['INFO']} | {row_total} |"
         )
     return "\n".join(lines)
 
@@ -229,8 +232,12 @@ def run_cmd(cmd: List[str], capture: bool = True, timeout: int = 120) -> Dict[st
     except _sp.TimeoutExpired as e:
         return {
             "returncode": -1,
-            "stdout": e.stdout.decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or ""),
-            "stderr": e.stderr.decode(errors="replace") if isinstance(e.stderr, bytes) else (e.stderr or ""),
+            "stdout": e.stdout.decode(errors="replace")
+            if isinstance(e.stdout, bytes)
+            else (e.stdout or ""),
+            "stderr": e.stderr.decode(errors="replace")
+            if isinstance(e.stderr, bytes)
+            else (e.stderr or ""),
         }
     except Exception as e:
         return {"returncode": -1, "stdout": "", "stderr": str(e)}
@@ -249,7 +256,7 @@ def run_pytest_subprocess(args: List[str], timeout: int = 300) -> Dict[str, Any]
 
 def run_grep(pattern: str, exclude: Optional[List[str]] = None) -> Dict[str, Any]:
     exclude_args = []
-    for ex in (exclude or []):
+    for ex in exclude or []:
         exclude_args.extend(["--glob", f"!{ex}"])
     cmd = ["rg", "-n", pattern, str(REPO_ROOT)] + exclude_args
     return run_cmd(cmd, capture=True)
@@ -297,6 +304,7 @@ def _resolve_url_template(template: str) -> str:
 # SECTION 1: REPO + ENVIRONMENT
 # ---------------------------------------------------------------------------
 
+
 def section_1_repo_env(live: bool = False) -> None:
     sec = "1"
 
@@ -314,16 +322,40 @@ def section_1_repo_env(live: bool = False) -> None:
     record(sec, "1.1 git status / log / branch / remote", "PASS", status_summary)
 
     greps = [
-        (r"(?i)gemini|generativeai|genai", "gemini/generativeai/genai references", ["backend/", "frontend/", "docs/", "scripts/", "tests/", "main.py"]),
-        (r"(?i)GEMINI_", "GEMINI_ env var references", ["backend/", "frontend/", "docs/", "scripts/", "tests/", "main.py"]),
-        (r"(?i)YF_API_KEY|yfapi", "YF_API_KEY / yfapi references", ["backend/", "frontend/", "docs/", "scripts/", "tests/", "main.py"]),
-        (r"(?i)TVLY_API_KEY", "TVLY_API_KEY references", ["backend/", "frontend/", "docs/", "scripts/", "tests/", "main.py"]),
+        (
+            r"(?i)gemini|generativeai|genai",
+            "gemini/generativeai/genai references",
+            ["backend/", "frontend/", "docs/", "scripts/", "tests/", "main.py"],
+        ),
+        (
+            r"(?i)GEMINI_",
+            "GEMINI_ env var references",
+            ["backend/", "frontend/", "docs/", "scripts/", "tests/", "main.py"],
+        ),
+        (
+            r"(?i)YF_API_KEY|yfapi",
+            "YF_API_KEY / yfapi references",
+            ["backend/", "frontend/", "docs/", "scripts/", "tests/", "main.py"],
+        ),
+        (
+            r"(?i)TVLY_API_KEY",
+            "TVLY_API_KEY references",
+            ["backend/", "frontend/", "docs/", "scripts/", "tests/", "main.py"],
+        ),
         (r"print\(", "print() in backend (should be logging)", ["backend/"]),
-        (r"os\.(getenv|environ)", "os.getenv / os.environ outside backend/config.py and scripts/", ["backend/"]),
+        (
+            r"os\.(getenv|environ)",
+            "os.getenv / os.environ outside backend/config.py and scripts/",
+            ["backend/"],
+        ),
         (r"innerHTML", "innerHTML in frontend", ["frontend/"]),
         (r"datetime\.utcnow", "datetime.utcnow() deprecation", ["backend/"]),
         (r"console\.log", "console.log of data in frontend", ["frontend/"]),
-        (r"(?i)TODO|FIXME|XXX", "TODO / FIXME / XXX markers", ["backend/", "frontend/", "scripts/", "tests/", "docs/"]),
+        (
+            r"(?i)TODO|FIXME|XXX",
+            "TODO / FIXME / XXX markers",
+            ["backend/", "frontend/", "scripts/", "tests/", "docs/"],
+        ),
     ]
 
     for pattern, label, include_dirs in greps:
@@ -334,16 +366,35 @@ def section_1_repo_env(live: bool = False) -> None:
         grep_result = run_cmd(cmd, capture=True)
         if grep_result["returncode"] == 0 and grep_result["stdout"].strip():
             hits = grep_result["stdout"].strip().splitlines()
-            relevant = [h for h in hits if "verify_all.py" not in h and "docs/VERIFICATION_REPORT.md" not in h]
+            relevant = [
+                h
+                for h in hits
+                if "verify_all.py" not in h and "docs/VERIFICATION_REPORT.md" not in h
+            ]
             if relevant:
-                record(sec, f"1.3 grep: {label}", "WARN", f"{len(relevant)} hit(s): " + "; ".join(relevant[:5]), "Review each hit and justify or remove")
+                record(
+                    sec,
+                    f"1.3 grep: {label}",
+                    "WARN",
+                    f"{len(relevant)} hit(s): " + "; ".join(relevant[:5]),
+                    "Review each hit and justify or remove",
+                )
             else:
                 record(sec, f"1.3 grep: {label}", "PASS", "No relevant hits")
         else:
             record(sec, f"1.3 grep: {label}", "PASS", "No hits found")
 
-    root_entries = [e.name for e in REPO_ROOT.iterdir() if e.name not in (".git", ".venv", ".venv-verify", "__pycache__", ".pytest_cache")]
-    record(sec, "1.4 Root directory contents", "INFO", f"{len(root_entries)} entries: " + ", ".join(sorted(root_entries)[:20]))
+    root_entries = [
+        e.name
+        for e in REPO_ROOT.iterdir()
+        if e.name not in (".git", ".venv", ".venv-verify", "__pycache__", ".pytest_cache")
+    ]
+    record(
+        sec,
+        "1.4 Root directory contents",
+        "INFO",
+        f"{len(root_entries)} entries: " + ", ".join(sorted(root_entries)[:20]),
+    )
 
     large_files = []
     try:
@@ -359,7 +410,13 @@ def section_1_repo_env(live: bool = False) -> None:
     except Exception:
         pass
     if large_files:
-        record(sec, "1.4 Tracked files > 500 KB", "WARN", "; ".join(f"{f} ({size // 1024} KB)" for f, size in large_files[:10]), "Consider Git LFS")
+        record(
+            sec,
+            "1.4 Tracked files > 500 KB",
+            "WARN",
+            "; ".join(f"{f} ({size // 1024} KB)" for f, size in large_files[:10]),
+            "Consider Git LFS",
+        )
     else:
         record(sec, "1.4 Tracked files > 500 KB", "PASS", "No tracked files over 500 KB")
 
@@ -367,9 +424,16 @@ def section_1_repo_env(live: bool = False) -> None:
         exists = (REPO_ROOT / name).exists()
         tracked = run_cmd(["git", "ls-files", name], capture=True)["stdout"].strip() != ""
         if not exists and not tracked:
-            record(sec, f"1.4 {name} not present/tracked", "PASS", f"{name} is absent and untracked")
+            record(
+                sec, f"1.4 {name} not present/tracked", "PASS", f"{name} is absent and untracked"
+            )
         else:
-            record(sec, f"1.4 {name} not present/tracked", "FAIL", f"{name} exists={exists} tracked={bool(tracked)}")
+            record(
+                sec,
+                f"1.4 {name} not present/tracked",
+                "FAIL",
+                f"{name} exists={exists} tracked={bool(tracked)}",
+            )
 
     try:
         from backend.agents.scout_agent import ScoutAgent
@@ -380,7 +444,12 @@ def section_1_repo_env(live: bool = False) -> None:
 
         demo_result = asyncio.run(_demo_test())
         if demo_result.get("demo") and demo_result.get("status") == "completed":
-            record(sec, "1.4 Scout DEMO.NS demo mode", "PASS", f"DEMO.NS status={demo_result.get('status')} demo={demo_result.get('demo')}")
+            record(
+                sec,
+                "1.4 Scout DEMO.NS demo mode",
+                "PASS",
+                f"DEMO.NS status={demo_result.get('status')} demo={demo_result.get('demo')}",
+            )
         else:
             record(sec, "1.4 Scout DEMO.NS demo mode", "FAIL", f"Unexpected: {demo_result}")
     except Exception as e:
@@ -391,11 +460,17 @@ def section_1_repo_env(live: bool = False) -> None:
 # SECTION 2: AUTOMATED TESTS
 # ---------------------------------------------------------------------------
 
+
 def section_2_tests(live: bool = False) -> None:
     sec = "2"
 
     pytest_code = run_pytest_subprocess(["-q", "-W", "default"])["returncode"]
-    record(sec, "2.1 pytest -q -W default", "PASS" if pytest_code == 0 else "FAIL", f"exit code {pytest_code}" if pytest_code != 0 else "all tests passed")
+    record(
+        sec,
+        "2.1 pytest -q -W default",
+        "PASS" if pytest_code == 0 else "FAIL",
+        f"exit code {pytest_code}" if pytest_code != 0 else "all tests passed",
+    )
 
     smoke = run_cmd([sys.executable, "scripts/smoke_routes.py"], capture=True, timeout=300)
     check_env = run_cmd([sys.executable, "scripts/check_env.py"], capture=True, timeout=120)
@@ -403,17 +478,30 @@ def section_2_tests(live: bool = False) -> None:
     if smoke["returncode"] == 0:
         record(sec, "2.3 scripts/smoke_routes.py", "PASS", "All route smoke tests passed")
     else:
-        record(sec, "2.3 scripts/smoke_routes.py", "FAIL", smoke["stdout"][-500:] + smoke["stderr"][-500:])
+        record(
+            sec,
+            "2.3 scripts/smoke_routes.py",
+            "FAIL",
+            smoke["stdout"][-500:] + smoke["stderr"][-500:],
+        )
 
     if check_env["returncode"] == 0:
-        record(sec, "2.3 scripts/check_env.py (no --live)", "PASS", "All required config items present")
+        record(
+            sec, "2.3 scripts/check_env.py (no --live)", "PASS", "All required config items present"
+        )
     else:
-        record(sec, "2.3 scripts/check_env.py (no --live)", "FAIL", check_env["stdout"][-500:] + check_env["stderr"][-500:])
+        record(
+            sec,
+            "2.3 scripts/check_env.py (no --live)",
+            "FAIL",
+            check_env["stdout"][-500:] + check_env["stderr"][-500:],
+        )
 
 
 # ---------------------------------------------------------------------------
 # SECTION 3: STRUCTURE AND CONTRACT CHECKS
 # ---------------------------------------------------------------------------
+
 
 def section_3_structure(live: bool = False) -> None:
     sec = "3"
@@ -424,6 +512,7 @@ def section_3_structure(live: bool = False) -> None:
         return
 
     from fastapi.testclient import TestClient
+
     test_client = TestClient(root_app)
 
     # Build route list from OpenAPI with full /api/... paths.
@@ -448,7 +537,12 @@ def section_3_structure(live: bool = False) -> None:
     if double_api:
         record(sec, "3.1 No /api/api double prefix", "FAIL", f"Found: {double_api}")
     else:
-        record(sec, "3.1 No /api/api double prefix", "PASS", f"{len(routes)} routes, none with double prefix")
+        record(
+            sec,
+            "3.1 No /api/api double prefix",
+            "PASS",
+            f"{len(routes)} routes, none with double prefix",
+        )
 
     seen = set()
     dupes = []
@@ -472,11 +566,28 @@ def section_3_structure(live: bool = False) -> None:
     missing_from_doc = route_set - documented_routes
     documented_but_missing = documented_routes - route_set
     if missing_from_doc:
-        record(sec, "3.1 Routes missing from ENDPOINTS_MAP.md", "FAIL", "; ".join(f"{m} {p}" for m, p in sorted(missing_from_doc)), "Add to ENDPOINTS_MAP.md")
+        record(
+            sec,
+            "3.1 Routes missing from ENDPOINTS_MAP.md",
+            "FAIL",
+            "; ".join(f"{m} {p}" for m, p in sorted(missing_from_doc)),
+            "Add to ENDPOINTS_MAP.md",
+        )
     else:
-        record(sec, "3.1 All routes documented in ENDPOINTS_MAP.md", "PASS", "All API routes appear in the doc")
+        record(
+            sec,
+            "3.1 All routes documented in ENDPOINTS_MAP.md",
+            "PASS",
+            "All API routes appear in the doc",
+        )
     if documented_but_missing:
-        record(sec, "3.1 Documented routes not in code", "FAIL", "; ".join(f"{m} {p}" for m, p in sorted(documented_but_missing)), "Remove stale docs or add routes")
+        record(
+            sec,
+            "3.1 Documented routes not in code",
+            "FAIL",
+            "; ".join(f"{m} {p}" for m, p in sorted(documented_but_missing)),
+            "Remove stale docs or add routes",
+        )
 
     frontend_dir = REPO_ROOT / "frontend"
     html_files = [f for f in frontend_dir.glob("*.html")]
@@ -494,7 +605,12 @@ def section_3_structure(live: bool = False) -> None:
             frontend_ok = False
             broken_assets.append(f"{url} -> exception: {e}")
     if frontend_ok:
-        record(sec, "3.2 All frontend pages return 200", "PASS", f"{len(html_files)} HTML pages all return 200")
+        record(
+            sec,
+            "3.2 All frontend pages return 200",
+            "PASS",
+            f"{len(html_files)} HTML pages all return 200",
+        )
     else:
         record(sec, "3.2 All frontend pages return 200", "FAIL", "; ".join(broken_assets))
 
@@ -522,15 +638,50 @@ def section_3_structure(live: bool = False) -> None:
         if not matched:
             frontend_fetch_issues.append(f"{call['file']}:{call['line']} — {method} {url}")
     if frontend_fetch_issues:
-        record(sec, "3.2 Frontend fetch URLs match API routes", "FAIL", "; ".join(frontend_fetch_issues[:10]), "Fix frontend URLs to match API routes")
+        record(
+            sec,
+            "3.2 Frontend fetch URLs match API routes",
+            "FAIL",
+            "; ".join(frontend_fetch_issues[:10]),
+            "Fix frontend URLs to match API routes",
+        )
     else:
-        record(sec, "3.2 Frontend fetch URLs match API routes", "PASS", "All frontend fetch() URLs correspond to API routes")
+        record(
+            sec,
+            "3.2 Frontend fetch URLs match API routes",
+            "PASS",
+            "All frontend fetch() URLs correspond to API routes",
+        )
 
     error_tests = [
-        ("POST /api/claims/submit", {"claim_text": "test"}, "LLMNotConfigured", 503, "llm_not_configured"),
-        ("POST /api/trending/scan", {"asset_name": "test"}, "LLMNotConfigured", 503, "llm_not_configured"),
-        ("POST /api/defense/generate", {"rumor_text": "test"}, "LLMNotConfigured", 503, "llm_not_configured"),
-        ("POST /api/personal/scan", {"name": "test"}, "LLMNotConfigured", 503, "llm_not_configured"),
+        (
+            "POST /api/claims/submit",
+            {"claim_text": "test"},
+            "LLMNotConfigured",
+            503,
+            "llm_not_configured",
+        ),
+        (
+            "POST /api/trending/scan",
+            {"asset_name": "test"},
+            "LLMNotConfigured",
+            503,
+            "llm_not_configured",
+        ),
+        (
+            "POST /api/defense/generate",
+            {"rumor_text": "test"},
+            "LLMNotConfigured",
+            503,
+            "llm_not_configured",
+        ),
+        (
+            "POST /api/personal/scan",
+            {"name": "test"},
+            "LLMNotConfigured",
+            503,
+            "llm_not_configured",
+        ),
     ]
     error_results = []
     try:
@@ -558,11 +709,25 @@ def section_3_structure(live: bool = False) -> None:
                         if code == expected_code:
                             error_results.append((route_path, "PASS", f"{expected_status} {code}"))
                         else:
-                            error_results.append((route_path, "FAIL", f"{expected_status} but code={code} expected {expected_code}"))
+                            error_results.append(
+                                (
+                                    route_path,
+                                    "FAIL",
+                                    f"{expected_status} but code={code} expected {expected_code}",
+                                )
+                            )
                     except Exception:
-                        error_results.append((route_path, "FAIL", f"{expected_status} but non-JSON body: {resp.text[:100]}"))
+                        error_results.append(
+                            (
+                                route_path,
+                                "FAIL",
+                                f"{expected_status} but non-JSON body: {resp.text[:100]}",
+                            )
+                        )
                 else:
-                    error_results.append((route_path, "FAIL", f"Expected {expected_status} got {resp.status_code}"))
+                    error_results.append(
+                        (route_path, "FAIL", f"Expected {expected_status} got {resp.status_code}")
+                    )
         finally:
             os.environ.clear()
             os.environ.update(old_env)
@@ -573,17 +738,28 @@ def section_3_structure(live: bool = False) -> None:
         error_results.append(("setup", "FAIL", f"Exception: {e}"))
     error_fails = [r for r in error_results if r[1] == "FAIL"]
     if not error_fails:
-        record(sec, "3.3 Error contract - typed errors return correct status+code", "PASS", f"All {len(error_tests)} error routes return correct status codes and codes")
+        record(
+            sec,
+            "3.3 Error contract - typed errors return correct status+code",
+            "PASS",
+            f"All {len(error_tests)} error routes return correct status codes and codes",
+        )
     else:
         record(sec, "3.3 Error contract", "FAIL", "; ".join(f"{r[0]}: {r[2]}" for r in error_fails))
 
     ticker_tests = [
-        ("../../x", False), ("AAPL;DROP", False), ("", False), ("A" * 100, False),
-        ("AAPL", True), ("TATAMOTORS.NS", True), ("DEMO.NS", True),
+        ("../../x", False),
+        ("AAPL;DROP", False),
+        ("", False),
+        ("A" * 100, False),
+        ("AAPL", True),
+        ("TATAMOTORS.NS", True),
+        ("DEMO.NS", True),
     ]
     ticker_fails = []
     try:
         from backend.agents.scout_agent import ScoutAgent, TickerNotFound, MarketDataUnavailable
+
         scout = ScoutAgent()
         for ticker, should_pass in ticker_tests:
             try:
@@ -602,18 +778,29 @@ def section_3_structure(live: bool = False) -> None:
                     ticker_fails.append((ticker, "should fail but got market_data_unavailable"))
                 continue
             if should_pass:
-                if result.get("status") == "failed" and result.get("error_code") == "market_data_unavailable":
+                if (
+                    result.get("status") == "failed"
+                    and result.get("error_code") == "market_data_unavailable"
+                ):
                     if "Invalid ticker" in str(result.get("error", "")):
                         ticker_fails.append((ticker, "should pass but rejected as invalid ticker"))
             else:
-                if not (result.get("status") == "failed" and result.get("error_code") == "market_data_unavailable"):
+                if not (
+                    result.get("status") == "failed"
+                    and result.get("error_code") == "market_data_unavailable"
+                ):
                     if "Invalid ticker" not in str(result.get("error", "")):
                         ticker_fails.append((ticker, "should fail but didn't"))
     except Exception as e:
         record(sec, "3.4 Ticker regex validation", "FAIL", f"Exception: {e}")
         ticker_fails = [("scout_agent", "exception")]
     if not ticker_fails:
-        record(sec, "3.4 Ticker regex validation", "PASS", "All ticker validation cases behave correctly")
+        record(
+            sec,
+            "3.4 Ticker regex validation",
+            "PASS",
+            "All ticker validation cases behave correctly",
+        )
     else:
         record(sec, "3.4 Ticker regex validation", "FAIL", "; ".join(str(t) for t in ticker_fails))
 
@@ -622,9 +809,19 @@ def section_3_structure(live: bool = False) -> None:
         if dashboard_js.exists():
             text = dashboard_js.read_text(errors="ignore")
             if "textContent" in text:
-                record(sec, "3.4 Frontend uses textContent", "PASS", "dashboard.js uses textContent for rendering")
+                record(
+                    sec,
+                    "3.4 Frontend uses textContent",
+                    "PASS",
+                    "dashboard.js uses textContent for rendering",
+                )
             else:
-                record(sec, "3.4 Frontend uses textContent", "WARN", "dashboard.js does not use textContent - may use innerHTML")
+                record(
+                    sec,
+                    "3.4 Frontend uses textContent",
+                    "WARN",
+                    "dashboard.js does not use textContent - may use innerHTML",
+                )
     except Exception:
         pass
 
@@ -642,17 +839,37 @@ def section_3_structure(live: bool = False) -> None:
 
         # Hermetic env: no real keys, in-memory DB, DEMO_MODE=false
         hermetic_env = dict(os.environ)
-        for k in ("LLM_API_KEY", "TAVILY_API_KEY", "APIFY_TOKEN", "SUPABASE_URL",
-                  "SUPABASE_SERVICE_ROLE_KEY", "TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN",
-                  "TWILIO_PHONE_NUMBER", "ADMIN_API_KEY", "GEMINI_API_KEY"):
+        for k in (
+            "LLM_API_KEY",
+            "TAVILY_API_KEY",
+            "APIFY_TOKEN",
+            "SUPABASE_URL",
+            "SUPABASE_SERVICE_ROLE_KEY",
+            "TWILIO_ACCOUNT_SID",
+            "TWILIO_AUTH_TOKEN",
+            "TWILIO_PHONE_NUMBER",
+            "ADMIN_API_KEY",
+            "GEMINI_API_KEY",
+        ):
             hermetic_env.pop(k, None)
         hermetic_env["DEMO_MODE"] = "false"
         hermetic_env["ENVIRONMENT"] = "development"
         hermetic_env["PORT"] = str(free_port)
+        hermetic_env["NO_PROXY"] = "127.0.0.1,localhost"
+        hermetic_env["no_proxy"] = "127.0.0.1,localhost"
 
         log_lines: List[str] = []
         proc = _sp.Popen(
-            [sys.executable, "-m", "uvicorn", "main:app", "--host", "127.0.0.1", "--port", str(free_port)],
+            [
+                sys.executable,
+                "-m",
+                "uvicorn",
+                "main:app",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(free_port),
+            ],
             cwd=str(REPO_ROOT),
             env=hermetic_env,
             stdout=_sp.PIPE,
@@ -671,9 +888,11 @@ def section_3_structure(live: bool = False) -> None:
         reader_thread = threading.Thread(target=_reader, daemon=True)
         reader_thread.start()
 
-        # Wait for server to start
+        # Wait for server to start (bypass HTTP_PROXY for loopback 127.0.0.1)
         import time as _time
-        from urllib.request import urlopen, Request as UrlRequest
+        from urllib.request import ProxyHandler, build_opener, Request as UrlRequest
+
+        _loopback_opener = build_opener(ProxyHandler({}))
 
         server_ready = False
         last_err = ""
@@ -685,7 +904,9 @@ def section_3_structure(live: bool = False) -> None:
                     last_err = f"process exited with code {proc.returncode}"
                     break
                 try:
-                    resp = urlopen(UrlRequest(f"http://127.0.0.1:{free_port}/api/healthz"), timeout=2)
+                    resp = _loopback_opener.open(
+                        UrlRequest(f"http://127.0.0.1:{free_port}/api/healthz"), timeout=2
+                    )
                     if resp.status == 200:
                         server_ready = True
                         break
@@ -697,15 +918,20 @@ def section_3_structure(live: bool = False) -> None:
                 # Make requests
                 for path in ("/api/healthz", "/api/readyz", "/", "/dashboard"):
                     try:
-                        resp = urlopen(UrlRequest(f"http://127.0.0.1:{free_port}{path}"), timeout=5)
+                        resp = _loopback_opener.open(
+                            UrlRequest(f"http://127.0.0.1:{free_port}{path}"), timeout=5
+                        )
                         results[path] = resp.status
                     except Exception as e:
                         results[path] = f"ERROR: {e}"
 
                 # Hostile Origin request
                 try:
-                    req = UrlRequest(f"http://127.0.0.1:{free_port}/api/healthz", headers={"Origin": "http://evil.example"})
-                    resp = urlopen(req, timeout=5)
+                    req = UrlRequest(
+                        f"http://127.0.0.1:{free_port}/api/healthz",
+                        headers={"Origin": "http://evil.example"},
+                    )
+                    resp = _loopback_opener.open(req, timeout=5)
                     acao = resp.headers.get("access-control-allow-origin", "")
                     results["hostile_origin"] = f"ACAO={acao or '(none)'}"
                 except Exception as e:
@@ -724,7 +950,13 @@ def section_3_structure(live: bool = False) -> None:
             detail = f"Server did not start on port {free_port}"
             if last_err:
                 detail += f" ({last_err})"
-            record(sec, "3.5 Startup log + real-server checks", "FAIL", detail, "Check uvicorn, app import, and localhost proxy settings")
+            record(
+                sec,
+                "3.5 Startup log + real-server checks",
+                "FAIL",
+                detail,
+                "Check uvicorn, app import, and localhost proxy settings",
+            )
         else:
             # Capture first 40 log lines
             first_40 = "\n".join(log_lines[:40])
@@ -733,16 +965,35 @@ def section_3_structure(live: bool = False) -> None:
             # Check for orphan python processes
             orphan_check = _sp.run(
                 ["tasklist", "/FI", "IMAGENAME eq python.exe", "/FO", "CSV"],
-                capture_output=True, text=True, timeout=10
+                capture_output=True,
+                text=True,
+                timeout=10,
             )
             python_count = orphan_check.stdout.count("python.exe")
 
             if has_traceback:
-                record(sec, "3.5 Startup log + real-server checks", "FAIL", f"Traceback/ERROR in first 40 log lines:\n{first_40}", "Fix startup errors")
+                record(
+                    sec,
+                    "3.5 Startup log + real-server checks",
+                    "FAIL",
+                    f"Traceback/ERROR in first 40 log lines:\n{first_40}",
+                    "Fix startup errors",
+                )
             else:
-                record(sec, "3.5 Startup log + real-server checks", "PASS", f"Server started cleanly. Port={free_port} Results={results} Python procs={python_count}")
+                record(
+                    sec,
+                    "3.5 Startup log + real-server checks",
+                    "PASS",
+                    f"Server started cleanly. Port={free_port} Results={results} Python procs={python_count}",
+                )
     except Exception as e:
-        record(sec, "3.5 Startup log + real-server checks", "FAIL", f"Exception: {e}", "Check uvicorn availability")
+        record(
+            sec,
+            "3.5 Startup log + real-server checks",
+            "FAIL",
+            f"Exception: {e}",
+            "Check uvicorn availability",
+        )
 
 
 def section_4_llm_search(live: bool = False) -> None:
@@ -750,20 +1001,37 @@ def section_4_llm_search(live: bool = False) -> None:
 
     try:
         from backend.config import Settings
+
         s = Settings(_env_file=None, LLM_API_KEY="gsk_test1234567890abcdef")
         settings_summary = s.safe_summary()
-        record(sec, "4.1 Effective settings defaults", "PASS", "; ".join(f"{k}={v}" for k, v in settings_summary.items()))
+        record(
+            sec,
+            "4.1 Effective settings defaults",
+            "PASS",
+            "; ".join(f"{k}={v}" for k, v in settings_summary.items()),
+        )
 
         checks = [
-            (settings_summary.get("llm_model") == "openai/gpt-oss-120b", "LLM_MODEL=openai/gpt-oss-120b"),
-            (settings_summary.get("llm_fallback_model") == "openai/gpt-oss-20b", "LLM_FALLBACK_MODEL=openai/gpt-oss-20b"),
-            (settings_summary.get("llm_base_url") == "https://api.groq.com/openai/v1", "LLM_BASE_URL=Groq"),
+            (
+                settings_summary.get("llm_model") == "openai/gpt-oss-120b",
+                "LLM_MODEL=openai/gpt-oss-120b",
+            ),
+            (
+                settings_summary.get("llm_fallback_model") == "openai/gpt-oss-20b",
+                "LLM_FALLBACK_MODEL=openai/gpt-oss-20b",
+            ),
+            (
+                settings_summary.get("llm_base_url") == "https://api.groq.com/openai/v1",
+                "LLM_BASE_URL=Groq",
+            ),
             (settings_summary.get("llm_json_mode") == "json_schema", "LLM_JSON_MODE=json_schema"),
             (settings_summary.get("llm_reasoning_effort") == "low", "LLM_REASONING_EFFORT=low"),
         ]
         all_defaults_ok = all(c for c, _ in checks)
         if all_defaults_ok:
-            record(sec, "4.1 Defaults match specification", "PASS", "All default values match expected")
+            record(
+                sec, "4.1 Defaults match specification", "PASS", "All default values match expected"
+            )
         else:
             failed = [desc for ok, desc in checks if not ok]
             record(sec, "4.1 Defaults match specification", "FAIL", "; ".join(failed))
@@ -782,29 +1050,63 @@ def section_4_llm_search(live: bool = False) -> None:
     try:
         cot_test_path = REPO_ROOT / "tests" / "test_cot_leak.py"
         if not cot_test_path.exists():
-            record(sec, "4.2 Chain-of-thought canary test", "FAIL", "tests/test_cot_leak.py does not exist", "Create the cot_leak canary test")
+            record(
+                sec,
+                "4.2 Chain-of-thought canary test",
+                "FAIL",
+                "tests/test_cot_leak.py does not exist",
+                "Create the cot_leak canary test",
+            )
         else:
             pytest_code = run_pytest_subprocess([str(cot_test_path), "-q"])["returncode"]
             if pytest_code == 0:
-                record(sec, "4.2 Chain-of-thought canary test", "PASS", "cot_leak canary test passes - no reasoning leaks into API responses or logs")
+                record(
+                    sec,
+                    "4.2 Chain-of-thought canary test",
+                    "PASS",
+                    "cot_leak canary test passes - no reasoning leaks into API responses or logs",
+                )
             else:
-                record(sec, "4.2 Chain-of-thought canary test", "FAIL", f"cot_leak canary test failed with exit code {pytest_code}", "Fix chain-of-thought leakage")
+                record(
+                    sec,
+                    "4.2 Chain-of-thought canary test",
+                    "FAIL",
+                    f"cot_leak canary test failed with exit code {pytest_code}",
+                    "Fix chain-of-thought leakage",
+                )
     except Exception as e:
         record(sec, "4.2 Chain-of-thought check", "WARN", f"Could not run cot_leak test: {e}")
 
     try:
-        pipeline_text = (REPO_ROOT / "backend" / "services" / "claim_pipeline.py").read_text(errors="ignore")
+        pipeline_text = (REPO_ROOT / "backend" / "services" / "claim_pipeline.py").read_text(
+            errors="ignore"
+        )
         if "wrap_claim" in pipeline_text and "sanitize_untrusted_text" in pipeline_text:
-            record(sec, "4.3 Prompt-safety - claim_pipeline.py delimiter neutralization", "PASS", "Uses wrap_claim and sanitize_untrusted_text from prompt_safety.py")
+            record(
+                sec,
+                "4.3 Prompt-safety - claim_pipeline.py delimiter neutralization",
+                "PASS",
+                "Uses wrap_claim and sanitize_untrusted_text from prompt_safety.py",
+            )
         else:
-            record(sec, "4.3 Prompt-safety - claim_pipeline.py", "FAIL", "Missing delimiter neutralization")
+            record(
+                sec,
+                "4.3 Prompt-safety - claim_pipeline.py",
+                "FAIL",
+                "Missing delimiter neutralization",
+            )
     except Exception as e:
         record(sec, "4.3 Prompt-safety", "FAIL", f"Exception: {e}")
 
     try:
         pytest_code = run_pytest_subprocess(["tests/test_claim_pipeline.py", "-q"])["returncode"]
         if pytest_code == 0:
-            record(sec, "4.4 Pipeline invariants (test_claim_pipeline.py)", "PASS", "All pipeline invariant tests pass")
+            record(
+                sec,
+                "4.4 Pipeline invariants (test_claim_pipeline.py)",
+                "PASS",
+                "All pipeline invariant tests pass",
+            )
         else:
             record(sec, "4.4 Pipeline invariants", "FAIL", f"pytest exit code {pytest_code}")
     except Exception as e:
@@ -812,6 +1114,7 @@ def section_4_llm_search(live: bool = False) -> None:
 
     try:
         from backend.config import Settings
+
         canary_settings = Settings(
             _env_file=None,
             LLM_API_KEY="gsk_CANARY1234567890abcdef",
@@ -820,9 +1123,19 @@ def section_4_llm_search(live: bool = False) -> None:
         summary = canary_settings.safe_summary()
         summary_str = str(summary)
         if "gsk_CANARY" not in summary_str and "tvly-CANARY" not in summary_str:
-            record(sec, "4.5 Secrets in logs - safe_summary", "PASS", "safe_summary() does not contain secret values")
+            record(
+                sec,
+                "4.5 Secrets in logs - safe_summary",
+                "PASS",
+                "safe_summary() does not contain secret values",
+            )
         else:
-            record(sec, "4.5 Secrets in logs - safe_summary", "FAIL", "safe_summary() contains secret values")
+            record(
+                sec,
+                "4.5 Secrets in logs - safe_summary",
+                "FAIL",
+                "safe_summary() contains secret values",
+            )
     except Exception as e:
         record(sec, "4.5 Secrets in logs", "FAIL", f"Exception: {e}")
 
@@ -873,6 +1186,7 @@ def section_5_live_e2e(live: bool = False, args: Optional[argparse.Namespace] = 
 
     if args is None:
         import argparse
+
         args = argparse.Namespace(judge_variant="baseline", verbose=False)
 
     # Capture full settings (including real .env secrets) before isolating,
@@ -926,30 +1240,33 @@ def section_5_live_e2e(live: bool = False, args: Optional[argparse.Namespace] = 
 
     claim_results = []
     try:
-
         # 5.2 Submit 3 claims, poll to completion
         for i, claim_text in enumerate(SECTION_5_CLAIMS, 1):
             start = time.time()
             try:
                 resp = test_client.post("/api/claims/submit", json={"claim_text": claim_text})
                 if resp.status_code != 200:
-                    claim_results.append({
-                        "claim": claim_text[:60],
-                        "status": "FAIL",
-                        "error": f"Submit returned {resp.status_code}",
-                        "wall_time": time.time() - start,
-                    })
+                    claim_results.append(
+                        {
+                            "claim": claim_text[:60],
+                            "status": "FAIL",
+                            "error": f"Submit returned {resp.status_code}",
+                            "wall_time": time.time() - start,
+                        }
+                    )
                     continue
 
                 body = resp.json()
                 claim_id = body.get("claim_id")
                 if not claim_id:
-                    claim_results.append({
-                        "claim": claim_text[:60],
-                        "status": "FAIL",
-                        "error": "No claim_id in response",
-                        "wall_time": time.time() - start,
-                    })
+                    claim_results.append(
+                        {
+                            "claim": claim_text[:60],
+                            "status": "FAIL",
+                            "error": "No claim_id in response",
+                            "wall_time": time.time() - start,
+                        }
+                    )
                     continue
 
                 # Poll to completion (120s timeout)
@@ -963,13 +1280,15 @@ def section_5_live_e2e(live: bool = False, args: Optional[argparse.Namespace] = 
                         if final.get("status") in ("completed", "failed"):
                             break
                 else:
-                    claim_results.append({
-                        "claim": claim_text[:60],
-                        "claim_id": claim_id,
-                        "status": "FAIL",
-                        "error": "Timeout waiting for completion",
-                        "wall_time": time.time() - start,
-                    })
+                    claim_results.append(
+                        {
+                            "claim": claim_text[:60],
+                            "claim_id": claim_id,
+                            "status": "FAIL",
+                            "error": "Timeout waiting for completion",
+                            "wall_time": time.time() - start,
+                        }
+                    )
                     continue
 
                 wall_time = time.time() - start
@@ -993,47 +1312,73 @@ def section_5_live_e2e(live: bool = False, args: Optional[argparse.Namespace] = 
                 valid_stances = {"supporting", "refuting", "neutral"}
                 bad_stances = [s for s in evidence_stances if s not in valid_stances]
                 if bad_stances:
-                    record(sec, f"5.6 Invalid stance vocabulary [{claim_text}]", "FAIL", f"invalid stances: {sorted(set(bad_stances))}")
+                    record(
+                        sec,
+                        f"5.6 Invalid stance vocabulary [{claim_text}]",
+                        "FAIL",
+                        f"invalid stances: {sorted(set(bad_stances))}",
+                    )
                 refuting_count = sum(1 for ev in evidence if ev.get("stance") == "refuting")
                 supporting_count = sum(1 for ev in evidence if ev.get("stance") == "supporting")
 
                 # Check verdict consistency with evidence
                 verdict = final.get("verdict", "Unknown")
                 if verdict == "False" and refuting_count == 0:
-                    record(sec, f"5.6 Verdict False with zero refuting evidence [{claim_text}]", "FAIL", "False verdict but no refuting evidence")
+                    record(
+                        sec,
+                        f"5.6 Verdict False with zero refuting evidence [{claim_text}]",
+                        "FAIL",
+                        "False verdict but no refuting evidence",
+                    )
                 elif verdict == "True" and supporting_count == 0:
-                    record(sec, f"5.6 Verdict True with zero supporting evidence [{claim_text}]", "FAIL", "True verdict but no supporting evidence")
+                    record(
+                        sec,
+                        f"5.6 Verdict True with zero supporting evidence [{claim_text}]",
+                        "FAIL",
+                        "True verdict but no supporting evidence",
+                    )
                 elif verdict == "Misleading" and (supporting_count == 0 and refuting_count == 0):
-                    record(sec, f"5.6 Verdict Misleading with no supporting/refuting evidence [{claim_text}]", "FAIL", "Misleading verdict but no supporting/refuting evidence")
+                    record(
+                        sec,
+                        f"5.6 Verdict Misleading with no supporting/refuting evidence [{claim_text}]",
+                        "FAIL",
+                        "Misleading verdict but no supporting/refuting evidence",
+                    )
 
-                claim_results.append({
-                    "claim": claim_text[:60],
-                    "claim_id": claim_id,
-                    "status": "PASS",
-                    "verdict": final.get("verdict", "Unknown"),
-                    "confidence": final.get("confidence", 0.0),
-                    "grounded": final.get("grounded", False),
-                    "search_provider": final.get("search_provider", "unknown"),
-                    "evidence_count": len(evidence),
-                    "evidence_items": evidence_items,
-                    "wall_time": wall_time,
-                })
+                claim_results.append(
+                    {
+                        "claim": claim_text[:60],
+                        "claim_id": claim_id,
+                        "status": "PASS",
+                        "verdict": final.get("verdict", "Unknown"),
+                        "confidence": final.get("confidence", 0.0),
+                        "grounded": final.get("grounded", False),
+                        "search_provider": final.get("search_provider", "unknown"),
+                        "evidence_count": len(evidence),
+                        "evidence_items": evidence_items,
+                        "wall_time": wall_time,
+                    }
+                )
             except Exception as e:
-                claim_results.append({
-                    "claim": claim_text[:60],
-                    "status": "FAIL",
-                    "error": str(e)[:200],
-                    "wall_time": time.time() - start,
-                })
+                claim_results.append(
+                    {
+                        "claim": claim_text[:60],
+                        "status": "FAIL",
+                        "error": str(e)[:200],
+                        "wall_time": time.time() - start,
+                    }
+                )
 
         # Print compact console table
-        print(f"\n{'='*70}")
+        print(f"\n{'=' * 70}")
         print("SECTION 5 - LIVE E2E CLAIM RESULTS")
-        print(f"{'='*70}")
+        print(f"{'=' * 70}")
         for cr in claim_results:
             if cr["status"] == "PASS":
                 print(f"Claim: {cr['claim']}")
-                print(f"  verdict={cr['verdict']} confidence={cr['confidence']} grounded={cr['grounded']} provider={cr['search_provider']}")
+                print(
+                    f"  verdict={cr['verdict']} confidence={cr['confidence']} grounded={cr['grounded']} provider={cr['search_provider']}"
+                )
                 print(f"  evidence_count={cr['evidence_count']} wall_time={cr['wall_time']:.1f}s")
                 for ei in cr["evidence_items"]:
                     print(f"    {ei}")
@@ -1041,20 +1386,41 @@ def section_5_live_e2e(live: bool = False, args: Optional[argparse.Namespace] = 
                 conf = cr["confidence"]
                 conf_ok = 0.0 <= conf <= 1.0
                 if not conf_ok:
-                    record(sec, f"5.2 Confidence range [{cr['claim']}]", "FAIL", f"confidence={conf} not in [0,1]")
+                    record(
+                        sec,
+                        f"5.2 Confidence range [{cr['claim']}]",
+                        "FAIL",
+                        f"confidence={conf} not in [0,1]",
+                    )
                 else:
-                    record(sec, f"5.2 Confidence range [{cr['claim']}]", "PASS", f"confidence={conf} in [0,1]")
+                    record(
+                        sec,
+                        f"5.2 Confidence range [{cr['claim']}]",
+                        "PASS",
+                        f"confidence={conf} in [0,1]",
+                    )
                 for ei in cr["evidence_items"]:
                     parts = ei.split(" | ")
                     if len(parts) == 3:
                         stance, domain, url = parts
                         from urllib.parse import urlparse
+
                         host = (urlparse(url).hostname or "").lower()
                         host_match = _host_matches_domain(url, domain)
-                        record(sec, f"5.6 URL host match [{url[:50]}]", "PASS" if host_match else "FAIL", f"host={host} domain={domain}")
+                        record(
+                            sec,
+                            f"5.6 URL host match [{url[:50]}]",
+                            "PASS" if host_match else "FAIL",
+                            f"host={host} domain={domain}",
+                        )
             else:
                 print(f"Claim: {cr['claim']} - FAIL: {cr.get('error', 'unknown')}")
-                record(sec, f"5.2 Live claim submission [{cr['claim']}]", "FAIL", cr.get("error", "unknown"))
+                record(
+                    sec,
+                    f"5.2 Live claim submission [{cr['claim']}]",
+                    "FAIL",
+                    cr.get("error", "unknown"),
+                )
 
         # 5.3 Dedupe test: re-submit claim 1
         try:
@@ -1062,16 +1428,30 @@ def section_5_live_e2e(live: bool = False, args: Optional[argparse.Namespace] = 
             if resp1.status_code == 200:
                 body1 = resp1.json()
                 claim_id_1 = body1.get("claim_id")
-                resp2 = test_client.post("/api/claims/submit", json={"claim_text": SECTION_5_CLAIMS[0]})
+                resp2 = test_client.post(
+                    "/api/claims/submit", json={"claim_text": SECTION_5_CLAIMS[0]}
+                )
                 if resp2.status_code == 200:
                     body2 = resp2.json()
                     claim_id_2 = body2.get("claim_id")
                     if claim_id_1 == claim_id_2:
-                        record(sec, "5.3 Dedupe test", "PASS", f"Re-submitted claim 1 returned same claim_id={claim_id_1}")
+                        record(
+                            sec,
+                            "5.3 Dedupe test",
+                            "PASS",
+                            f"Re-submitted claim 1 returned same claim_id={claim_id_1}",
+                        )
                     else:
-                        record(sec, "5.3 Dedupe test", "FAIL", f"claim_id changed: {claim_id_1} -> {claim_id_2}")
+                        record(
+                            sec,
+                            "5.3 Dedupe test",
+                            "FAIL",
+                            f"claim_id changed: {claim_id_1} -> {claim_id_2}",
+                        )
                 else:
-                    record(sec, "5.3 Dedupe test", "FAIL", f"Re-submit returned {resp2.status_code}")
+                    record(
+                        sec, "5.3 Dedupe test", "FAIL", f"Re-submit returned {resp2.status_code}"
+                    )
             else:
                 record(sec, "5.3 Dedupe test", "FAIL", f"First submit returned {resp1.status_code}")
         except Exception as e:
@@ -1086,17 +1466,41 @@ def section_5_live_e2e(live: bool = False, args: Optional[argparse.Namespace] = 
                     # Validate response body shape
                     if ticker == "DEMO.NS":
                         if body.get("demo") is True and body.get("source") == "synthetic":
-                            record(sec, f"5.4 Scout analyze [{ticker}]", "PASS", "demo=true, source=synthetic")
+                            record(
+                                sec,
+                                f"5.4 Scout analyze [{ticker}]",
+                                "PASS",
+                                "demo=true, source=synthetic",
+                            )
                         else:
-                            record(sec, f"5.4 Scout analyze [{ticker}]", "FAIL", f"demo={body.get('demo')}, source={body.get('source')}")
+                            record(
+                                sec,
+                                f"5.4 Scout analyze [{ticker}]",
+                                "FAIL",
+                                f"demo={body.get('demo')}, source={body.get('source')}",
+                            )
                     else:
                         # Real ticker: check market_data_available and current_price
-                        if body.get("market_data_available") is True and isinstance(body.get("current_price"), (int, float)):
-                            record(sec, f"5.4 Scout analyze [{ticker}]", "PASS", "market_data_available=true, current_price present")
+                        if body.get("market_data_available") is True and isinstance(
+                            body.get("current_price"), (int, float)
+                        ):
+                            record(
+                                sec,
+                                f"5.4 Scout analyze [{ticker}]",
+                                "PASS",
+                                "market_data_available=true, current_price present",
+                            )
                         else:
-                            record(sec, f"5.4 Scout analyze [{ticker}]", "FAIL", f"market_data_available={body.get('market_data_available')}, current_price={body.get('current_price')}")
+                            record(
+                                sec,
+                                f"5.4 Scout analyze [{ticker}]",
+                                "FAIL",
+                                f"market_data_available={body.get('market_data_available')}, current_price={body.get('current_price')}",
+                            )
                 else:
-                    record(sec, f"5.4 Scout analyze [{ticker}]", "FAIL", f"returned {resp.status_code}")
+                    record(
+                        sec, f"5.4 Scout analyze [{ticker}]", "FAIL", f"returned {resp.status_code}"
+                    )
             except Exception as e:
                 record(sec, f"5.4 Scout analyze [{ticker}]", "FAIL", f"Exception: {e}")
 
@@ -1115,7 +1519,12 @@ def section_5_live_e2e(live: bool = False, args: Optional[argparse.Namespace] = 
             if resp.status_code == 200:
                 record(sec, "5.5 Personal scan [Sachin Tendulkar]", "PASS", "returned 200")
             else:
-                record(sec, "5.5 Personal scan [Sachin Tendulkar]", "FAIL", f"returned {resp.status_code}")
+                record(
+                    sec,
+                    "5.5 Personal scan [Sachin Tendulkar]",
+                    "FAIL",
+                    f"returned {resp.status_code}",
+                )
         except Exception as e:
             record(sec, "5.5 Personal scan [Sachin Tendulkar]", "FAIL", f"Exception: {e}")
 
@@ -1138,19 +1547,28 @@ def section_5_live_e2e(live: bool = False, args: Optional[argparse.Namespace] = 
         for leak in secret_leaks:
             record(sec, "5.7 Log secret check", "FAIL", leak)
     else:
-        record(sec, "5.7 Log secret check", "PASS", "No real secrets found in logs, stdout, or stderr")
+        record(
+            sec, "5.7 Log secret check", "PASS", "No real secrets found in logs, stdout, or stderr"
+        )
 
     # -------------------------------------------------------------------------
     # E5: Run summary lines
     # -------------------------------------------------------------------------
     total_llm_calls = sum(cr.get("llm_calls", 0) for cr in claim_results if isinstance(cr, dict))
-    total_429s = sum(cr.get("rate_limited_count", 0) for cr in claim_results if isinstance(cr, dict))
-    total_fallbacks = sum(cr.get("fallback_count", 0) for cr in claim_results if isinstance(cr, dict))
-    total_downgrades = sum(cr.get("schema_downgrade_count", 0) for cr in claim_results if isinstance(cr, dict))
+    total_429s = sum(
+        cr.get("rate_limited_count", 0) for cr in claim_results if isinstance(cr, dict)
+    )
+    total_fallbacks = sum(
+        cr.get("fallback_count", 0) for cr in claim_results if isinstance(cr, dict)
+    )
+    total_downgrades = sum(
+        cr.get("schema_downgrade_count", 0) for cr in claim_results if isinstance(cr, dict)
+    )
     total_wall_time = sum(cr.get("wall_time", 0) for cr in claim_results if isinstance(cr, dict))
 
     # Also include global LLM client metrics
     from backend.services.llm_client import get_llm_metrics
+
     m = get_llm_metrics()
     metrics_snapshot = m.snapshot()
     if metrics_snapshot["calls"] > 0:
@@ -1162,9 +1580,9 @@ def section_5_live_e2e(live: bool = False, args: Optional[argparse.Namespace] = 
     if metrics_snapshot["schema_downgrade_count"] > 0:
         total_downgrades = metrics_snapshot["schema_downgrade_count"]
 
-    print(f"\n{'='*70}")
+    print(f"\n{'=' * 70}")
     print("SECTION 5 - RUN SUMMARY")
-    print(f"{'='*70}")
+    print(f"{'=' * 70}")
     print(f"  LLM calls:      {total_llm_calls}")
     print(f"  429 count:      {total_429s}")
     print(f"  Fallback count: {total_fallbacks}")
@@ -1179,6 +1597,7 @@ def section_5_live_e2e(live: bool = False, args: Optional[argparse.Namespace] = 
 # ---------------------------------------------------------------------------
 # SECTION 6: SECURITY QUICK SCAN
 # ---------------------------------------------------------------------------
+
 
 def section_6_security(live: bool = False) -> None:
     sec = "6"
@@ -1216,9 +1635,21 @@ def section_6_security(live: bool = False) -> None:
             route_info.append(f"{m} {p} -> {', '.join(effects)}")
 
         if not mutating_routes:
-            record(sec, "6.1 POST/PUT/DELETE routes - auth and side effects", "FAIL", "No side-effecting routes found in OpenAPI", "Check route registration")
+            record(
+                sec,
+                "6.1 POST/PUT/DELETE routes - auth and side effects",
+                "FAIL",
+                "No side-effecting routes found in OpenAPI",
+                "Check route registration",
+            )
         else:
-            record(sec, "6.1 POST/PUT/DELETE routes - auth and side effects", "INFO", "; ".join(route_info), "Ranked by abuse risk: LLM/search/DB-write routes are highest risk")
+            record(
+                sec,
+                "6.1 POST/PUT/DELETE routes - auth and side effects",
+                "INFO",
+                "; ".join(route_info),
+                "Ranked by abuse risk: LLM/search/DB-write routes are highest risk",
+            )
     except Exception as e:
         record(sec, "6.1 Route listing", "FAIL", f"Exception: {e}")
 
@@ -1236,40 +1667,189 @@ def section_6_security(live: bool = False) -> None:
             )
             hostile_acao = hostile_resp.headers.get("access-control-allow-origin")
             if hostile_acao is None:
-                record(sec, "6.2 CORS config", "PASS", "Hostile origin gets no ACAO header (restrictive)")
+                record(
+                    sec,
+                    "6.2 CORS config",
+                    "PASS",
+                    "Hostile origin gets no ACAO header (restrictive)",
+                )
             elif hostile_acao == "*":
-                record(sec, "6.2 CORS config", "FAIL", "CORS echoes wildcard for hostile origin", "Restrict ALLOWED_ORIGINS")
+                record(
+                    sec,
+                    "6.2 CORS config",
+                    "FAIL",
+                    "CORS echoes wildcard for hostile origin",
+                    "Restrict ALLOWED_ORIGINS",
+                )
             elif hostile_acao == "http://evil.example":
-                record(sec, "6.2 CORS config", "FAIL", "CORS echoes hostile origin back", "Restrict ALLOWED_ORIGINS")
+                record(
+                    sec,
+                    "6.2 CORS config",
+                    "FAIL",
+                    "CORS echoes hostile origin back",
+                    "Restrict ALLOWED_ORIGINS",
+                )
             else:
-                record(sec, "6.2 CORS config", "WARN", f"Unexpected ACAO for hostile origin: {hostile_acao}", "Review CORS config")
+                record(
+                    sec,
+                    "6.2 CORS config",
+                    "WARN",
+                    f"Unexpected ACAO for hostile origin: {hostile_acao}",
+                    "Review CORS config",
+                )
         except Exception as e:
             record(sec, "6.2 CORS config", "WARN", f"Could not perform effective CORS check: {e}")
 
-        backend_src = (REPO_ROOT / "backend" / "main.py").read_text(encoding="utf-8", errors="ignore")
-        if "rate_limit_middleware" in backend_src:
-            record(sec, "6.2 Rate limiting", "PASS", "Per-IP sliding-window rate limit middleware enabled on mutating API routes")
-        else:
-            record(sec, "6.2 Rate limiting", "WARN", "No rate limiting middleware detected")
+        # Real behavioral rate-limit check: hit POST /api/claims/submit N+1 times and observe 429
+        import backend.main as backend_main_mod
+        from backend.config import Settings as _Settings
+        from backend.db import database as db_mod
+        from backend.routers import claims as claims_mod
 
-        oversized_resp = TestClient(root_app).post(
-            "/api/claims/submit",
-            content=b"{}",
-            headers={"Content-Type": "application/json", "Content-Length": str(2 * 1024 * 1024)},
+        orig_bm_gs = backend_main_mod.get_settings
+        orig_cl_gs = claims_mod.get_settings
+        orig_db_gs = db_mod.get_settings
+        orig_process_claim = claims_mod.process_claim
+
+        async def _noop_process_claim(*_args, **_kwargs) -> None:
+            return None
+
+        try:
+            iso_settings = _Settings(
+                _env_file=None,
+                DEMO_MODE=True,
+                MAX_BODY_BYTES=65536,
+                RATE_LIMIT_DEFAULT=60,
+                RATE_LIMIT_SIDE_EFFECT=2,
+                MAX_CLAIMS_PER_IP_PER_DAY=20,
+            )
+            backend_main_mod.get_settings = lambda: iso_settings
+            claims_mod.get_settings = lambda: iso_settings
+            db_mod.get_settings = lambda: iso_settings
+            claims_mod.process_claim = _noop_process_claim
+            db_mod.get_supabase_client.cache_clear()
+            backend_main_mod.reset_rate_limiter()
+
+            rl_client = TestClient(root_app)
+            statuses = [
+                rl_client.post(
+                    "/api/claims/submit", json={"claim_text": f"rl-check {i}"}
+                ).status_code
+                for i in range(3)
+            ]
+            last_resp = rl_client.post("/api/claims/submit", json={"claim_text": "rl-check final"})
+            if last_resp.status_code == 429 and last_resp.headers.get("Retry-After"):
+                record(
+                    sec,
+                    "6.2 Rate limiting",
+                    "PASS",
+                    f"Observed HTTP 429 with Retry-After={last_resp.headers['Retry-After']} after limit=2 (first 3: {statuses})",
+                )
+            else:
+                record(
+                    sec,
+                    "6.2 Rate limiting",
+                    "FAIL",
+                    f"Expected HTTP 429 + Retry-After, got {last_resp.status_code} (first 3: {statuses})",
+                )
+
+            backend_main_mod.reset_rate_limiter()
+            oversized_body = (
+                b'{"claim_text":"' + (b"x" * (iso_settings.MAX_BODY_BYTES + 128)) + b'"}'
+            )
+            oversized_resp = rl_client.post(
+                "/api/claims/submit",
+                content=oversized_body,
+                headers={"Content-Type": "application/json"},
+            )
+            if oversized_resp.status_code == 413:
+                record(
+                    sec,
+                    "6.2 Request size limits",
+                    "PASS",
+                    f"Real body ({len(oversized_body)} bytes) rejected with HTTP 413",
+                )
+            else:
+                record(
+                    sec,
+                    "6.2 Request size limits",
+                    "FAIL",
+                    f"Expected HTTP 413 for oversized body, got {oversized_resp.status_code}",
+                )
+
+            backend_main_mod.reset_rate_limiter()
+            bad_ct_resp = rl_client.post(
+                "/api/claims/submit",
+                content=b"plain text",
+                headers={"Content-Type": "text/plain"},
+            )
+            if bad_ct_resp.status_code == 415:
+                record(
+                    sec,
+                    "6.2 Content-Type enforcement",
+                    "PASS",
+                    "text/plain POST rejected with HTTP 415",
+                )
+            else:
+                record(
+                    sec,
+                    "6.2 Content-Type enforcement",
+                    "FAIL",
+                    f"Expected HTTP 415 for text/plain POST, got {bad_ct_resp.status_code}",
+                )
+
+            page_resp = rl_client.get("/")
+            api_resp = rl_client.get("/api/healthz")
+            csp = page_resp.headers.get("Content-Security-Policy", "")
+            api_csp = api_resp.headers.get("Content-Security-Policy", "")
+            script_src = (
+                csp.split("script-src", 1)[1].split(";", 1)[0] if "script-src" in csp else ""
+            )
+            if csp and api_csp and "'unsafe-inline'" not in script_src:
+                record(
+                    sec,
+                    "6.2 CSP header",
+                    "PASS",
+                    "Strict CSP present on page and API (no unsafe-inline in script-src)",
+                )
+            else:
+                record(
+                    sec,
+                    "6.2 CSP header",
+                    "FAIL",
+                    f"Missing or weak CSP (page={csp!r}, api={api_csp!r})",
+                )
+        finally:
+            backend_main_mod.get_settings = orig_bm_gs
+            claims_mod.get_settings = orig_cl_gs
+            db_mod.get_settings = orig_db_gs
+            claims_mod.process_claim = orig_process_claim
+            db_mod.get_supabase_client.cache_clear()
+            backend_main_mod.reset_rate_limiter()
+        record(
+            sec,
+            "6.2 /api/docs exposed",
+            "INFO",
+            f"/api/docs returns {docs_resp.status_code} (exposed)",
         )
-        if oversized_resp.status_code == 413:
-            record(sec, "6.2 Request size limits", "PASS", "Oversized API body rejected with HTTP 413")
-        else:
-            record(sec, "6.2 Request size limits", "WARN", f"Expected HTTP 413 for oversized Content-Length, got {oversized_resp.status_code}")
-        record(sec, "6.2 /api/docs exposed", "INFO", f"/api/docs returns {docs_resp.status_code} (exposed)")
     except Exception as e:
         record(sec, "6.2 Security config", "FAIL", f"Exception: {e}")
 
-    pip_audit = run_cmd([sys.executable, "-m", "pip_audit", "-r", str(REPO_ROOT / "requirements.txt")], capture=True, timeout=120)
+    pip_audit = run_cmd(
+        [sys.executable, "-m", "pip_audit", "-r", str(REPO_ROOT / "requirements.txt")],
+        capture=True,
+        timeout=120,
+    )
     if pip_audit["returncode"] == 0:
         record(sec, "6.3 pip-audit", "PASS", "No known vulnerabilities in requirements.txt")
     else:
-        record(sec, "6.3 pip-audit", "WARN", pip_audit["stdout"][:300] + pip_audit["stderr"][:300], "Review and upgrade vulnerable packages")
+        record(
+            sec,
+            "6.3 pip-audit",
+            "WARN",
+            pip_audit["stdout"][:300] + pip_audit["stderr"][:300],
+            "Review and upgrade vulnerable packages",
+        )
 
     req_text = (REPO_ROOT / "requirements.txt").read_text()
     unpinned = []
@@ -1279,39 +1859,103 @@ def section_6_security(live: bool = False) -> None:
             if "git+" in line or "http://" in line or "https://" in line:
                 unpinned.append(line)
     if unpinned:
-        record(sec, "6.3 Unpinned git/url dependencies", "WARN", "; ".join(unpinned[:5]), "Pin all dependencies with versions")
+        record(
+            sec,
+            "6.3 Unpinned git/url dependencies",
+            "WARN",
+            "; ".join(unpinned[:5]),
+            "Pin all dependencies with versions",
+        )
     else:
-        record(sec, "6.3 Unpinned git/url dependencies", "PASS", "All dependencies are pinned versions")
+        record(
+            sec, "6.3 Unpinned git/url dependencies", "PASS", "All dependencies are pinned versions"
+        )
+
+    from html.parser import HTMLParser
+
+    class _SecurityHTMLParser(HTMLParser):
+        def __init__(self, filename: str) -> None:
+            super().__init__()
+            self.filename = filename
+            self.inline_handlers: list[str] = []
+            self.inline_scripts: list[str] = []
+            self.external_scripts_missing_sri: list[str] = []
+
+        def handle_starttag(self, tag: str, attrs: list[tuple[str, Optional[str]]]) -> None:
+            attr_map = {k.lower(): (v or "") for k, v in attrs}
+            for k in attr_map:
+                if k.startswith("on"):
+                    self.inline_handlers.append(f"{self.filename}: {k}")
+            if tag.lower() == "script":
+                src = attr_map.get("src", "").strip()
+                if not src:
+                    self.inline_scripts.append(f"{self.filename}: inline <script>")
+                elif src.startswith(("http://", "https://", "//")):
+                    integrity = attr_map.get("integrity", "")
+                    crossorigin = attr_map.get("crossorigin", "")
+                    if not integrity.startswith("sha384-") or crossorigin != "anonymous":
+                        self.external_scripts_missing_sri.append(
+                            f"{self.filename}: {src} (missing sha384 SRI/crossorigin)"
+                        )
 
     frontend_dir = REPO_ROOT / "frontend"
     inline_handlers = []
+    inline_scripts = []
     external_scripts = []
-    for html_file in frontend_dir.glob("*.html"):
-        text = html_file.read_text(errors="ignore")
-        for m in re.finditer(r'\son[a-z]+=["\']', text):
-            inline_handlers.append(f"{html_file.name}: {m.group(0)}")
-        for m in re.finditer(r'<script[^>]+src=["\']([^"\']+)["\']', text):
-            src = m.group(1)
-            if src.startswith("http") or src.startswith("//"):
-                tag_end = text.find(">", m.start())
-                tag = text[m.start():tag_end + 1] if tag_end != -1 else text[m.start():m.end() + 150]
-                if "integrity=" not in tag:
-                    external_scripts.append(f"{html_file.name}: {src} (no integrity attribute)")
+    for html_file in sorted(frontend_dir.glob("*.html")):
+        parser = _SecurityHTMLParser(html_file.name)
+        parser.feed(html_file.read_text(encoding="utf-8", errors="ignore"))
+        inline_handlers.extend(parser.inline_handlers)
+        inline_scripts.extend(parser.inline_scripts)
+        external_scripts.extend(parser.external_scripts_missing_sri)
 
     if inline_handlers:
-        record(sec, "6.4 Inline event handlers", "WARN", "; ".join(inline_handlers[:5]), "Remove inline event handlers")
+        record(
+            sec,
+            "6.4 Inline event handlers",
+            "FAIL",
+            "; ".join(inline_handlers[:5]),
+            "Remove inline event handlers",
+        )
     else:
-        record(sec, "6.4 Inline event handlers", "PASS", "No inline event handlers found")
+        record(
+            sec, "6.4 Inline event handlers", "PASS", "No inline event handlers found (HTMLParser)"
+        )
+
+    if inline_scripts:
+        record(
+            sec,
+            "6.4 Inline script tags",
+            "FAIL",
+            "; ".join(inline_scripts[:5]),
+            "Externalize inline <script> blocks",
+        )
+    else:
+        record(
+            sec, "6.4 Inline script tags", "PASS", "No inline <script> blocks found (HTMLParser)"
+        )
 
     if external_scripts:
-        record(sec, "6.4 External script/CDN includes", "WARN", "; ".join(external_scripts[:5]), "Add integrity attributes to external scripts")
+        record(
+            sec,
+            "6.4 External script/CDN includes",
+            "FAIL",
+            "; ".join(external_scripts[:5]),
+            "Add integrity attributes to external scripts",
+        )
     else:
-        record(sec, "6.4 External script/CDN includes", "PASS", "All external script includes have SRI integrity attributes")
+        record(
+            sec,
+            "6.4 External script/CDN includes",
+            "PASS",
+            "All external script includes have sha384 SRI + crossorigin",
+        )
 
 
 # ---------------------------------------------------------------------------
 # SECTION 7: DOCS CONSISTENCY
 # ---------------------------------------------------------------------------
+
 
 def section_7_docs(live: bool = False) -> None:
     sec = "7"
@@ -1344,7 +1988,13 @@ def section_7_docs(live: bool = False) -> None:
             issues.append("references uvicorn backend.main:app (should be uvicorn main:app)")
 
         if issues:
-            record(sec, f"7.1 {doc_rel}", "WARN", "; ".join(issues), "Update documentation to reflect current codebase")
+            record(
+                sec,
+                f"7.1 {doc_rel}",
+                "WARN",
+                "; ".join(issues),
+                "Update documentation to reflect current codebase",
+            )
         else:
             record(sec, f"7.1 {doc_rel}", "PASS", "No outdated references found")
 
@@ -1378,9 +2028,18 @@ def parse_sections(sections_str: str) -> List[str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="AegisProtocol verification runner")
-    parser.add_argument("--sections", type=str, help="Comma-separated section list (e.g. 1,2,3,4,6,7)")
-    parser.add_argument("--section", action="append", choices=list(SECTION_RUNNERS.keys()), help="Run specific section(s)")
-    parser.add_argument("--live", action="store_true", help="Run live end-to-end Section 5 (requires real API keys)")
+    parser.add_argument(
+        "--sections", type=str, help="Comma-separated section list (e.g. 1,2,3,4,6,7)"
+    )
+    parser.add_argument(
+        "--section",
+        action="append",
+        choices=list(SECTION_RUNNERS.keys()),
+        help="Run specific section(s)",
+    )
+    parser.add_argument(
+        "--live", action="store_true", help="Run live end-to-end Section 5 (requires real API keys)"
+    )
     parser.add_argument("--report", type=str, help="Write results to a report file")
     parser.add_argument(
         "--judge-variant",
@@ -1422,7 +2081,7 @@ def main() -> int:
 
     for sec in sections_to_run:
         if sec in SECTION_RUNNERS:
-            print(f"\n{'='*20} SECTION {sec} {'='*20}")
+            print(f"\n{'=' * 20} SECTION {sec} {'=' * 20}")
             SECTION_RUNNERS[sec](live=live_mode)
 
     print("\n" + "=" * 70)
@@ -1454,7 +2113,11 @@ def main() -> int:
 
     total = len(RESULTS)
     pass_count = sum(1 for r in RESULTS if r["status"] == "PASS")
-    print(f"\nTotal: {total} checks | PASS: {pass_count} | FAIL: {len(fails)} | WARN: {len(warns)} | SKIP: {len(skips)}")
+    info_count = sum(1 for r in RESULTS if r["status"] == "INFO")
+    print(
+        f"\nTotal: {total} checks | PASS: {pass_count} | FAIL: {len(fails)} | "
+        f"WARN: {len(warns)} | SKIP: {len(skips)} | INFO: {info_count}"
+    )
 
     # Write report if requested
     if args.report:
