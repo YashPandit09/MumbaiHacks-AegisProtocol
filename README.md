@@ -5,7 +5,7 @@
 [![CI](https://github.com/YashPandit09/MumbaiHacks-AegisProtocol/actions/workflows/ci.yml/badge.svg)](https://github.com/YashPandit09/MumbaiHacks-AegisProtocol/actions/workflows/ci.yml)
 ![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-blue)
 ![FastAPI](https://img.shields.io/badge/FastAPI-API%20%2B%20UI-009688)
-![Tests](https://img.shields.io/badge/tests-194%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-pytest%20hermetic-brightgreen)
 ![Lint](https://img.shields.io/badge/ruff-clean-brightgreen)
 ![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)
 ![Dependencies](https://img.shields.io/badge/deps-hash--locked-informational)
@@ -41,8 +41,8 @@ Viral misinformation moves faster than manual fact-checking — and can move equ
 
 ```mermaid
 flowchart LR
-    UI["Web UI (frontend/)<br/>10 pages + Chart.js (SRI)"] --> Root["Root FastAPI (main.py)<br/>CORS · Security Headers · Request ID"]
-    Root --> API["Backend API (/api)<br/>Rate Limit · 1 MiB Body Cap · GZip"]
+    UI["Web UI (frontend/)<br/>10 pages · external JS · Chart.js (SRI)"] --> Root["Root FastAPI (main.py)<br/>TrustedHost · CORS · CSP/HSTS · Request ID"]
+    Root --> API["Backend API (/api)<br/>Rate Limits · Daily Quota · 64 KiB Cap · 415 · GZip"]
 
     API --> Claims["Claims Router<br/>claim_pipeline.py"]
     API --> Agents["Agents Router<br/>Scout · Trending · Personal · Defense"]
@@ -65,8 +65,8 @@ flowchart LR
 |---|---|
 | **Grounded Verification** | Query generation → concurrent search → canonical URL/domain dedupe (max 2/domain) → denylist & tier ranking (`.gov`, `.edu`, `.ac.<cc>`, fact-checkers, `TRUSTED_NEWS_DOMAINS`) → structured Pydantic judge (`bearing` → `stance`) → hallucinated-citation stripping → deterministic confidence caps. |
 | **LLM Reliability** | Single OpenAI-compatible client (`openai/gpt-oss-120b` primary, `20b` fallback) with strict JSON schema sanitizer, `llm_capabilities.json` pre-routing, runtime `json_schema` → `json_object` downgrade cache, repair retry, shared 429 cooldown, and `LLMMetrics` tracking. |
-| **Security Hardening** | Strict CORS (refuses `*` in production), optional/production-fail-closed `ADMIN_API_KEY` auth (`401`/`503`) on mutating routes, per-IP sliding-window rate limiter (`429` + `Retry-After`), 1 MiB body limit (`413`), `X-Content-Type-Options` / `X-Frame-Options` / `Referrer-Policy` headers, secret redaction + log/stdout/stderr canary scanning, zero inline event handlers, SRI-pinned Chart.js, XSS lint test suite. |
-| **Verification & Testing** | **20/21 (95.2%) live eval accuracy** (`eval/claims.jsonl`, `openai/gpt-oss-120b` + Tavily, `baseline`; `structured` scored `19/21` / `90.5%` with automatic `20b` failover after hitting Groq's `100 RPD` cap; prompt-injection case passed in both), **22/22 live Supabase E2E checks** (`5.9s` avg claim latency, `0` fallbacks/schema downgrades, `3` claims / `11` evidence rows persisted), **194 hermetic pytest tests** (network-guarded, fake LLM/search), 4-config route smoke harness (`scripts/smoke_routes.py`), 7-section audit runner (`scripts/verify_all.py`), `ruff` + `compileall` CI workflow. |
+| **Security Hardening** | `TrustedHostMiddleware` (`ALLOWED_HOSTS`), strict CORS (refuses `*` in production), optional/production-fail-closed `ADMIN_API_KEY` auth (`401`/`503`) on mutating `POST` routes, tiered per-IP rate limits (`RATE_LIMIT_DEFAULT=60/min`, `RATE_LIMIT_SIDE_EFFECT=10/min`, `MAX_CLAIMS_PER_IP_PER_DAY=20`, `TRUSTED_PROXY_COUNT`), `MAX_BODY_BYTES=65536` (`413`), JSON-only `POST` enforcement (`415`), `ENABLE_DOCS` toggle, defensive headers + strict CSP (`script-src` without `'unsafe-inline'`, HSTS in production), secret redaction + log/stdout/stderr canary scanning, zero inline event handlers or inline `<script>` blocks, SRI-pinned Chart.js, `gitleaks` pre-commit hook. |
+| **Verification & Testing** | **Live eval (`eval/claims.jsonl`, pinned 21-claim dev set):** TODO: fill from a local run on the pinned set (`python scripts/eval_claims.py --tier-report`). **Live E2E (`scripts/verify_all.py --sections 5 --live`):** TODO: fill from a local run on the pinned set. Hermetic pytest suite (`python -m pytest -q`), 4-config route smoke harness (`scripts/smoke_routes.py`), 7-section audit runner (`scripts/verify_all.py`), `ruff` + `compileall` + `gitleaks` + `pip-audit` CI workflow. |
 
 ---
 
@@ -135,8 +135,26 @@ Edit `.env` (gitignored — never commit real keys; see [docs/KEY_ROTATION.md](d
 | `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` | Persistent DB (in-memory fallback if omitted) | No | Supabase → Settings → API |
 | `TWILIO_*` | WhatsApp/SMS critical alerts | No | https://www.twilio.com/ |
 | `ALLOWED_ORIGINS` | Comma-separated CORS origins (`*` blocked in prod) | No | Default `http://localhost:8000` |
+| `ALLOWED_HOSTS` | Comma-separated `TrustedHostMiddleware` hosts | No | Default `localhost,127.0.0.1,testserver` |
+| `ENABLE_DOCS` | Expose `/api/docs` and `/api/openapi.json` | No | Default `true` (set `false` in prod) |
+| `MAX_BODY_BYTES` | Max mutating API request body size (`413`) | No | Default `65536` |
+| `RATE_LIMIT_DEFAULT` | General API requests/min per IP (`429`) | No | Default `60` |
+| `RATE_LIMIT_SIDE_EFFECT` | Side-effect `POST` requests/min per IP (`429`) | No | Default `10` |
+| `MAX_CLAIMS_PER_IP_PER_DAY` | `POST /api/claims/submit` per IP per UTC day (`0` = off) | No | Default `20` |
+| `TRUSTED_PROXY_COUNT` | Reverse-proxy hops trusted for `X-Forwarded-For` (`0` = ignore header) | No | Default `0` |
+| `LLM_DAILY_CALL_BUDGET` | Process-wide UTC-day LLM call cap (`503 llm_budget_exhausted`, `0` = off) | No | Default `0` |
 | `DEMO_MODE` | Synthetic/labeled demo responses | No | `true` \| `false` |
 | `ADMIN_API_KEY` | Protects mutating API routes (`X-API-Key` or `Bearer`); mandatory in production | No (required when `ENVIRONMENT=production`) | `openssl rand -hex 32` |
+
+#### Using Another OpenAI-Compatible Provider
+`backend/services/llm_client.py` uses `AsyncOpenAI`, so you can switch away from Groq by overriding three env vars in `.env`:
+```bash
+LLM_BASE_URL=https://api.openai.com/v1   # or OpenRouter, Together, local vLLM/Ollama
+LLM_MODEL=<provider-model-id>
+LLM_FALLBACK_MODEL=<fallback-model-id>
+LLM_API_KEY=<provider-api-key>
+```
+If the provider rejects `json_schema` structured outputs, `llm_client.py` automatically downgrades and caches `json_object` per `(model, schema)`.
 
 To initialize Supabase tables, run `backend/setup_aegis_db.sql` (see [SUPABASE_SCHEMA.md](SUPABASE_SCHEMA.md)) or `python scripts/setup_database.py`.
 
@@ -147,7 +165,7 @@ To initialize Supabase tables, run `backend/setup_aegis_db.sql` (see [SUPABASE_S
 ```bash
 ruff check backend scripts tests
 python -m compileall -q backend scripts tests
-pytest -q                                 # 194 hermetic tests (no live network / .env)
+pytest -q                                 # hermetic tests (no live network / .env)
 python scripts/smoke_routes.py            # 4-config route & error-contract smoke tests
 python scripts/verify_all.py              # 7-section audit (add --live with real API keys)
 python scripts/eval_claims.py --tier-report   # 21-claim live evaluation harness
@@ -166,5 +184,8 @@ pip-compile --allow-unsafe --generate-hashes --output-file=requirements-dev.txt 
 - **Pitch & Resume Kit:** [docs/PITCH_AND_RESUME.md](docs/PITCH_AND_RESUME.md) — ready-to-use resume bullets, 60-second pitch, and architecture Q&A
 - **Endpoint Reference:** [ENDPOINTS_MAP.md](ENDPOINTS_MAP.md)
 - **Remediation & Audit Log:** [docs/H0-H5_REMEDIATION_REPORT.md](docs/H0-H5_REMEDIATION_REPORT.md) · [docs/AUDIT.md](docs/AUDIT.md)
-- **Evaluation Results:** [docs/EVALUATION.md](docs/EVALUATION.md) — `baseline` (`20/21`, `95.2%`) & `structured` (`19/21`, `90.5%`) live evals, per-tier breakdown, and live Supabase Section 5 E2E (`22/22`)
+- **Evaluation Results:** [docs/EVALUATION.md](docs/EVALUATION.md) — pinned 21-claim dev set (`TODO: fill from a local run on the pinned set`), limitations, and Section 5 E2E template
+
+### Limitations
+The evaluation set (`eval/claims.jsonl`) is a small hand-labelled development set (21 claims). Prompts and pipeline logic were developed while looking at earlier dev claims, so any score measured on it will be optimistic. Live results also depend on free-tier provider limits (rate limits, daily request caps, and variable `Retry-After` waits) and live web search drift over time.
 - **Environment & Rotation:** [ENV_SETUP.md](ENV_SETUP.md) · [docs/KEY_ROTATION.md](docs/KEY_ROTATION.md)
