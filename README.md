@@ -24,6 +24,11 @@
 |---|---|
 | ![Submit Claim](docs/assets/submit.png) | ![Scout Agent](docs/assets/scout-agent.png) |
 
+<!-- TODO(owner): add screenshot of /status (claim polling progress, citations, fallback-model badge) -->
+<!-- TODO(owner): add screenshot of /trending-agent -->
+<!-- TODO(owner): add screenshot of /personal-watch-agent (admin key field in memory) -->
+<!-- TODO(owner): add screenshot of /brandshield-agent -->
+
 ---
 
 ## Why AegisProtocol?
@@ -43,21 +48,83 @@ Viral misinformation moves faster than manual fact-checking — and can move equ
 
 ```mermaid
 flowchart LR
-    UI["Web UI (frontend/)<br/>10 pages · external JS · Chart.js (SRI)"] --> Root["Root FastAPI (main.py)<br/>TrustedHost · CORS · CSP/HSTS · Request ID"]
-    Root --> API["Backend API (/api)<br/>Rate Limits · Daily Quota · 64 KiB Cap · 415 · GZip"]
-
-    API --> Claims["Claims Router<br/>claim_pipeline.py"]
-    API --> Agents["Agents Router<br/>Scout · Trending · Personal · Defense"]
-    API --> Dash["Dashboard & War Room<br/>dashboard_loader.py"]
-    API --> Health["Health Probes<br/>/healthz · /readyz"]
-
-    Claims --> SQ["source_quality.py<br/>Canonical URL/Domain · Tier Lists"]
-    Claims --> PS["prompt_safety.py<br/>Delimiter Neutralization"]
-    Claims --> Search["Tavily / DuckDuckGo (ddgs)"]
-    Claims --> LLM["llm_client.py<br/>Strict Schema · Retry · Fallback · Metrics"]
-    Agents --> YF["yfinance / RSS / Apify / Twilio"]
-    Claims --> DB["Supabase (PostgreSQL)<br/>or In-Memory Fallback"]
+    UI["Web UI (frontend/)"] --> Root["Root FastAPI (main.py)"]
+    Root --> API["Backend API (/api, backend/main.py)"]
+    API --> Public["Public Routes (claims, dashboard, explain, scout, defense, trending news, health)"]
+    API --> Admin["Admin-Only Routes (require_admin: deploy-response, personal/scan, Apify trending/scan)"]
+    Public --> Pipeline["Claim Pipeline (backend/services/claim_pipeline.py)"]
+    Pipeline --> LLM["LLM Provider (backend/services/llm_client.py)"]
+    Pipeline --> Search["Tavily Search (backend/services/search_client.py)"]
+    Pipeline --> DB["Supabase / In-Memory Fallback (backend/db/database.py)"]
+    Public --> Scout["Scout Agent (backend/agents/scout_agent.py)"]
+    Scout --> YF["yfinance"]
+    Admin --> Personal["Personal Watch (backend/agents/personal_agent.py)"]
+    Personal --> DDGS["DuckDuckGo (ddgs)"]
+    Personal --> Apify["Apify"]
 ```
+
+### Submit Claim Sequence
+
+```mermaid
+sequenceDiagram
+    participant U as User / Browser
+    participant API as FastAPI (backend/main.py, claims.py)
+    participant W as Background Worker (claim_worker.py)
+    participant P as Claim Pipeline (claim_pipeline.py)
+    participant S as Search (Tavily / ddgs)
+    participant L as LLM Client (llm_client.py)
+    participant DB as Supabase / In-Memory
+
+    U->>API: POST /api/claims/submit
+    API->>API: Rate limit (RATE_LIMIT_DEFAULT, RATE_LIMIT_SIDE_EFFECT)
+    API->>API: Daily per-IP quota (MAX_CLAIMS_PER_IP_PER_DAY)
+    API->>DB: Insert claim (status=pending)
+    API-->>W: Enqueue process_claim(claim_id)
+    API-->>U: 200 {claim_id, status: pending}
+    W->>P: verify_claim_grounded(claim_text)
+    P->>L: Query generation (structured JSON)
+    P->>S: Search retrieved sources
+    P->>L: Judge call with wrapped claim and sources
+    P->>P: Validate cited source_ids and apply confidence caps
+    P-->>W: Verdict, confidence, validated evidence, model_used
+    W->>DB: Store final result (status=completed)
+    U->>API: Poll GET /api/claims/{claim_id}
+    API->>DB: Read claim and evidence
+    API-->>U: Status, verdict, capped confidence, evidence
+```
+
+---
+
+## Security Model
+
+Only controls implemented in this repository are listed below:
+
+| Control | Implementation |
+|---|---|
+| Public vs admin-only routes (`X-API-Key` constant-time match; `503 admin_not_configured` in prod when unset) | `backend/auth.py`, `backend/routers/war_room.py`, `backend/routers/agents.py` |
+| Tiered per-IP sliding-window rate limits (`RATE_LIMIT_DEFAULT`, `RATE_LIMIT_SIDE_EFFECT`) | `backend/main.py` |
+| Daily per-IP claim quota (`MAX_CLAIMS_PER_IP_PER_DAY`) | `backend/main.py` |
+| Process-wide UTC daily LLM call budget & `Retry-After` fast-fail (`LLM_DAILY_CALL_BUDGET`, `LLM_MAX_WAIT_SECONDS`) | `backend/services/llm_client.py` |
+| Request body size cap (`413`) and JSON `Content-Type` check (`415`) | `backend/main.py` |
+| Strict CSP, defensive headers, and HSTS when `ENVIRONMENT=production` | `main.py` |
+| `TrustedHostMiddleware` and strict CORS (`*` refused in production) | `main.py` |
+| API docs disabled by default when `ENVIRONMENT=production` (`ENABLE_DOCS`) | `backend/config.py`, `backend/main.py` |
+| Prompt-injection delimiter neutralization (`<claim>`, `<source>`) | `backend/services/prompt_safety.py` |
+| Secret redaction and untrusted input truncation in logs | `backend/log_redaction.py` |
+| Secret scanning with custom provider rules and reviewed history baseline | `.gitleaks.toml`, `.pre-commit-config.yaml`, `.gitleaks-baseline.json` |
+| Hash-locked dependencies | `requirements.in`, `requirements.txt`, `requirements-dev.in`, `requirements-dev.txt` |
+| CI gates (ruff, compileall, pre-commit, gitleaks, pytest, pip-audit, offline `verify_all`, Docker smoke build, Dependabot) | `.github/workflows/ci.yml`, `.github/dependabot.yml`, `scripts/verify_all.py` |
+
+See [SECURITY.md](SECURITY.md) for vulnerability reporting and scope.
+
+---
+
+## Limits and Free-Tier Constraints
+
+- **Daily LLM call budget (`LLM_DAILY_CALL_BUDGET`):** Optional process-wide cap per UTC day. When reached, user-facing routes return HTTP `503` with `code="llm_budget_exhausted"` and a `Retry-After` header until the next UTC midnight (`0` disables the cap).
+- **Provider quotas and backoff (`LLM_MAX_WAIT_SECONDS`, `LLM_FALLBACK_MODEL`):** External LLM APIs enforce per-minute and per-day request limits (HTTP `429`). Each model has its own cooldown window; on a daily quota error or a `Retry-After` exceeding `LLM_MAX_WAIT_SECONDS`, the client immediately tries `LLM_FALLBACK_MODEL` once before failing fast.
+- **Supabase free-tier pausing:** Hosted free-tier Supabase projects pause after inactivity and return errors until resumed; omit `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` to run with the in-memory store for local demos.
+- **Cold starts:** Hosted containers and serverless runtimes may take extra time on the first request after idle periods, and first-request lazy initialization constructs agent/client instances on demand.
 
 ---
 
