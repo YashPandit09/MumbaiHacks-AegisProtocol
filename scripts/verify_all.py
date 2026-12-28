@@ -969,14 +969,16 @@ def section_3_structure(live: bool = False) -> None:
             first_40 = "\n".join(log_lines[:40])
             has_traceback = any("Traceback" in line or "ERROR" in line for line in log_lines[:40])
 
-            # Check for orphan python processes
-            orphan_check = _sp.run(
-                ["tasklist", "/FI", "IMAGENAME eq python.exe", "/FO", "CSV"],
-                capture_output=True,
-                text=True,
-                timeout=10,
-            )
-            python_count = orphan_check.stdout.count("python.exe")
+            # Cross-platform cleanup verification: Popen handle exited and port is closed.
+            proc_exited = proc.poll() is not None
+            port_closed = False
+            for _ in range(10):
+                try:
+                    with socket.create_connection(("127.0.0.1", free_port), timeout=0.5):
+                        _time.sleep(0.1)
+                except OSError:
+                    port_closed = True
+                    break
 
             if has_traceback:
                 record(
@@ -986,12 +988,22 @@ def section_3_structure(live: bool = False) -> None:
                     f"Traceback/ERROR in first 40 log lines:\n{first_40}",
                     "Fix startup errors",
                 )
+            elif not proc_exited or not port_closed:
+                record(
+                    sec,
+                    "3.5 Startup log + real-server checks",
+                    "FAIL",
+                    f"Cleanup check failed: proc_exited={proc_exited} (returncode={proc.poll()}), "
+                    f"port_closed={port_closed} (port={free_port})",
+                    "Ensure uvicorn terminates cleanly and releases its listening socket",
+                )
             else:
                 record(
                     sec,
                     "3.5 Startup log + real-server checks",
                     "PASS",
-                    f"Server started cleanly. Port={free_port} Results={results} Python procs={python_count}",
+                    f"Server started and stopped cleanly. Port={free_port} Results={results} "
+                    f"returncode={proc.returncode} port_closed={port_closed}",
                 )
     except Exception as e:
         record(
