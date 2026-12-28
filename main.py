@@ -13,11 +13,28 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.responses import FileResponse
 from starlette.middleware.cors import CORSMiddleware as StarletteCORSMiddleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.staticfiles import StaticFiles
 from backend.main import app as backend_app
-from backend.config import set_request_id, reset_request_id, get_request_id
+from backend.config import get_settings, set_request_id, reset_request_id
 
 logger = logging.getLogger(__name__)
+
+# Strict Content Security Policy:
+# - script-src allows 'self' + exact Chart.js CDN origin (no 'unsafe-inline').
+# - style-src includes 'unsafe-inline' because existing HTML templates use
+#   inline <style> blocks (4 pages) and style="" attributes (all 10 pages).
+CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; "
+    "script-src 'self' https://cdn.jsdelivr.net; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data:; "
+    "connect-src 'self'; "
+    "frame-ancestors 'none'; "
+    "base-uri 'none'; "
+    "form-action 'self'"
+)
+PERMISSIONS_POLICY = "camera=(), microphone=(), geolocation=(), payment=()"
 
 
 def _get_allowed_origins() -> list[str]:
@@ -48,10 +65,12 @@ async def lifespan(app: FastAPI):
       - Logs a safe (secret-free) configuration summary.
       - Warms the dashboard cache in a background task.
     """
+
     # Warm dashboard cache in background (non-blocking, safe to fail)
     async def _warm_dashboard_cache():
         try:
             from backend.services.dashboard_loader import get_dashboard_claims_rotating
+
             loop = asyncio.get_event_loop()
             await asyncio.wait_for(
                 loop.run_in_executor(
@@ -69,7 +88,7 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             logger.warning("[Aegis] Dashboard cache warm-up failed (non-fatal): %s", e)
 
-    asyncio.create_task(_warm_dashboard_cache())
+    app.state._dashboard_warm_task = asyncio.create_task(_warm_dashboard_cache())
 
     logger.info("=" * 60)
     logger.info("[Aegis] Application starting")
@@ -97,11 +116,15 @@ app.add_middleware(
     allow_headers=["Content-Type", "Authorization", "X-Request-ID"],
     max_age=600,
 )
+app.add_middleware(
+    TrustedHostMiddleware,
+    allowed_hosts=get_settings().allowed_hosts_list,
+)
 
 
 @app.middleware("http")
 async def request_id_middleware(request, call_next):
-    """Attach a request id to the request context and every log line."""
+    """Attach a request id and defensive security headers on every response."""
     rid = request.headers.get("X-Request-ID") or str(uuid.uuid4())
     set_request_id(rid)
     try:
@@ -112,7 +135,15 @@ async def request_id_middleware(request, call_next):
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", PERMISSIONS_POLICY)
+    response.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
+    response.headers.setdefault("Content-Security-Policy", CONTENT_SECURITY_POLICY)
+    if get_settings().ENVIRONMENT == "production":
+        response.headers.setdefault(
+            "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+        )
     return response
+
 
 # Mount backend JSON API at /api
 app.mount("/api", backend_app)
@@ -120,10 +151,12 @@ app.mount("/api", backend_app)
 # Mount static assets (CSS, JS, images) at /static
 app.mount("/static", StaticFiles(directory="frontend"), name="static")
 
+
 # Serve key CSS/JS at root paths (referenced by frontend HTML)
 @app.get("/dashboard.css")
 def serve_dashboard_css():
     return FileResponse("frontend/dashboard.css")
+
 
 @app.get("/dashboard.js")
 def serve_dashboard_js():
@@ -133,6 +166,7 @@ def serve_dashboard_js():
 # ---------------------------------------------------------------------------
 # Frontend page routes (live ONLY here)
 # ---------------------------------------------------------------------------
+
 
 @app.get("/")
 def index():
@@ -186,4 +220,5 @@ def personal_watch_agent_page():
 
 if __name__ == "__main__":
     import uvicorn
+
     uvicorn.run(app, host="0.0.0.0", port=8000)

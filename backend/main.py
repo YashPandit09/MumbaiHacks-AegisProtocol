@@ -140,10 +140,14 @@ def _check_daily_claim_quota(key: str, limit: int) -> int:
 
 
 # Create app at module level
+_startup_enable_docs = get_settings().ENABLE_DOCS
 app = FastAPI(
     title="Misinformation Detection API",
     description="API for detecting and fact-checking misinformation claims",
     version="2.0.0",
+    docs_url="/docs" if _startup_enable_docs else None,
+    openapi_url="/openapi.json" if _startup_enable_docs else None,
+    redoc_url="/redoc" if _startup_enable_docs else None,
 )
 app.add_middleware(GZipMiddleware, minimum_size=500)
 
@@ -250,9 +254,22 @@ async def llm_error_handler(request: Request, exc: LLMError):
 # ---------------------------------------------------------------------------
 
 
+_DOC_PATHS = frozenset(
+    {"/docs", "/openapi.json", "/redoc", "/api/docs", "/api/openapi.json", "/api/redoc"}
+)
+
+
+@app.middleware("http")
+async def docs_toggle_middleware(request: Request, call_next):
+    """Hide API docs and OpenAPI schema when ENABLE_DOCS is false."""
+    if request.url.path in _DOC_PATHS and not get_settings().ENABLE_DOCS:
+        return JSONResponse(status_code=404, content={"detail": "Not Found"})
+    return await call_next(request)
+
+
 @app.middleware("http")
 async def request_size_limit_middleware(request: Request, call_next):
-    """Reject oversized mutating API request bodies with HTTP 413."""
+    """Reject oversized mutating API request bodies (413) and non-JSON POST bodies (415)."""
     if request.method in _MUTATING_METHODS:
         max_bytes = get_settings().MAX_BODY_BYTES
         cl = request.headers.get("content-length")
@@ -281,6 +298,18 @@ async def request_size_limit_middleware(request: Request, call_next):
                     }
                 },
             )
+        if request.method == "POST":
+            ct = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+            if (body or ct) and ct != "application/json":
+                return JSONResponse(
+                    status_code=415,
+                    content={
+                        "detail": {
+                            "error": "Content-Type must be application/json.",
+                            "code": "unsupported_media_type",
+                        }
+                    },
+                )
     return await call_next(request)
 
 

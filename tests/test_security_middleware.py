@@ -194,13 +194,89 @@ def test_rate_limiter_memory_is_bounded(monkeypatch):
         backend_main.reset_rate_limiter()
 
 
-def test_security_headers_present():
-    """Root app attaches standard defensive HTTP response headers."""
+def test_security_headers_present(monkeypatch):
+    """Root app attaches standard defensive headers and CSP on page, API, and error responses."""
+    import main as root_main_mod
+    from backend.config import Settings
+
+    s_dev = Settings(_env_file=None, ENVIRONMENT="development", DEMO_MODE=True)
+    monkeypatch.setattr(root_main_mod, "get_settings", lambda: s_dev)
+    monkeypatch.setattr(backend_main, "get_settings", lambda: s_dev)
+    backend_main.reset_rate_limiter()
     client = TestClient(root_app)
-    resp = client.get("/api/healthz")
+
+    for path, expected_status in (("/", 200), ("/api/healthz", 200), ("/does-not-exist", 404)):
+        resp = client.get(path)
+        assert resp.status_code == expected_status
+        assert resp.headers.get("X-Content-Type-Options") == "nosniff"
+        assert resp.headers.get("X-Frame-Options") == "DENY"
+        assert resp.headers.get("Referrer-Policy") == "strict-origin-when-cross-origin"
+        assert "camera=()" in (resp.headers.get("Permissions-Policy") or "")
+        assert resp.headers.get("Cross-Origin-Opener-Policy") == "same-origin"
+        csp = resp.headers.get("Content-Security-Policy") or ""
+        assert "default-src 'self'" in csp
+        assert "script-src 'self' https://cdn.jsdelivr.net" in csp
+        assert "'unsafe-inline'" not in csp.split("script-src", 1)[1].split(";", 1)[0]
+        assert "frame-ancestors 'none'" in csp
+        assert "base-uri 'none'" in csp
+        assert "form-action 'self'" in csp
+        assert "Strict-Transport-Security" not in resp.headers
+
+    # HSTS enabled only when ENVIRONMENT=production
+    s_prod = Settings(_env_file=None, ENVIRONMENT="production", DEMO_MODE=True)
+    monkeypatch.setattr(root_main_mod, "get_settings", lambda: s_prod)
+    prod_resp = client.get("/api/healthz")
+    assert prod_resp.headers.get("Strict-Transport-Security") == (
+        "max-age=31536000; includeSubDomains"
+    )
+
+
+def test_post_requires_json_content_type(monkeypatch):
+    """Non-JSON POST body on API routes returns HTTP 415."""
+    from backend.config import Settings
+
+    s = Settings(_env_file=None, DEMO_MODE=True)
+    monkeypatch.setattr(backend_main, "get_settings", lambda: s)
+    backend_main.reset_rate_limiter()
+    client = TestClient(root_app)
+    resp = client.post(
+        "/api/claims/submit",
+        content=b"claim_text=hello",
+        headers={"Content-Type": "text/plain"},
+    )
+    assert resp.status_code == 415
+    assert resp.json()["detail"]["code"] == "unsupported_media_type"
+    assert "Content-Security-Policy" in resp.headers
+
+
+def test_trusted_host_rejects_unknown_host():
+    """TrustedHostMiddleware blocks disallowed Host headers with HTTP 400."""
+    client = TestClient(root_app)
+    resp = client.get("/api/healthz", headers={"Host": "evil.example"})
+    assert resp.status_code == 400
     assert resp.headers.get("X-Content-Type-Options") == "nosniff"
-    assert resp.headers.get("X-Frame-Options") == "DENY"
-    assert resp.headers.get("Referrer-Policy") == "strict-origin-when-cross-origin"
+
+
+def test_enable_docs_false_hides_docs_and_openapi(monkeypatch):
+    """ENABLE_DOCS=false returns HTTP 404 for /api/docs and /api/openapi.json."""
+    from backend.config import Settings
+
+    s = Settings(_env_file=None, DEMO_MODE=True, ENABLE_DOCS=False)
+    monkeypatch.setattr(backend_main, "get_settings", lambda: s)
+    backend_main.reset_rate_limiter()
+    client = TestClient(root_app)
+    assert client.get("/api/docs").status_code == 404
+    assert client.get("/api/openapi.json").status_code == 404
+
+
+def test_frontend_no_inline_scripts():
+    """No HTML page in frontend/ uses inline <script> blocks."""
+    hits = []
+    for html_file in sorted(FRONTEND_DIR.glob("*.html")):
+        text = html_file.read_text(encoding="utf-8", errors="ignore")
+        if re.search(r"<script(?![^>]*\bsrc=)[^>]*>", text, re.I):
+            hits.append(html_file.name)
+    assert not hits, f"Found inline <script> blocks: {hits}"
 
 
 def test_frontend_no_inline_event_handlers():
