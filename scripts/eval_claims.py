@@ -64,7 +64,7 @@ def _load_claims(limit: int | None = None) -> list[dict]:
 async def _eval_one_claim(claim: dict, variant: str) -> dict:
     """Run a single claim through the pipeline and return result + expected."""
     from backend.services import claim_pipeline
-    from backend.services.llm_client import LLMNotConfigured
+    from backend.services.llm_client import LLMNotConfigured, LLMRateLimited
 
     claim_text = claim["claim"]
     expected = claim.get("expected")
@@ -74,11 +74,22 @@ async def _eval_one_claim(claim: dict, variant: str) -> dict:
 
     try:
         result = await claim_pipeline.verify_claim_grounded(claim_text)
+    except LLMRateLimited as e:
+        return {
+            "id": claim_id,
+            "claim": claim_text,
+            "expected": expected,
+            "acceptable": acceptable,
+            "category": category,
+            "status": "QUOTA",
+            "error": f"LLM rate limited: {e}",
+        }
     except LLMNotConfigured as e:
         return {
             "id": claim_id,
             "claim": claim_text,
             "expected": expected,
+            "acceptable": acceptable,
             "category": category,
             "status": "ERROR",
             "error": f"LLM not configured: {e}",
@@ -161,7 +172,40 @@ def _format_tier_report(results: list[dict]) -> list[str]:
     return _format_source_quality_report(results)
 
 
-async def main() -> int:
+def _load_resume_results(path: Path) -> list[dict]:
+    """Load previously completed claim results (PASS/FAIL) from a JSON checkpoint."""
+    if not path.exists():
+        return []
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if isinstance(data, dict):
+        items = data.get("results", [])
+    elif isinstance(data, list):
+        items = data
+    else:
+        return []
+    return [r for r in items if isinstance(r, dict) and r.get("status") in ("PASS", "FAIL")]
+
+
+def _save_resume_results(path: Path, results: list[dict], total_claims: int) -> None:
+    """Persist checkpoint JSON so interrupted eval runs can resume safely."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    completed = [r for r in results if r.get("status") in ("PASS", "FAIL")]
+    payload = {
+        "total_claims": total_claims,
+        "evaluated": len(completed),
+        "incomplete": len(completed) < total_claims,
+        "results": completed,
+    }
+    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+
+def _format_incomplete_banner(evaluated: int, total_claims: int) -> str | None:
+    if evaluated < total_claims:
+        return f"INCOMPLETE: {evaluated} of {total_claims} evaluated"
+    return None
+
+
+async def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="AegisProtocol claim evaluation harness")
     parser.add_argument("--limit", type=int, default=None, help="Max number of claims to evaluate")
     parser.add_argument(
@@ -176,7 +220,18 @@ async def main() -> int:
     parser.add_argument(
         "--tier-report", action="store_true", help="Print the separate source-quality report"
     )
-    args = parser.parse_args()
+    parser.add_argument(
+        "--resume",
+        type=str,
+        default=None,
+        help="Path to results JSON file to resume from and save progress into",
+    )
+    parser.add_argument(
+        "--skip-quota-check",
+        action="store_true",
+        help="Bypass the LLM quota preflight check",
+    )
+    args = parser.parse_args(argv)
 
     os.environ["JUDGE_VARIANT"] = args.judge_variant
     get_settings.cache_clear()
@@ -188,14 +243,43 @@ async def main() -> int:
         print("No claims found in eval/claims.jsonl", file=sys.stderr)
         return 2
 
-    print(f"Eval: {len(claims)} claims, judge_variant={args.judge_variant}")
+    resume_path = Path(args.resume) if args.resume else None
+    results: list[dict] = _load_resume_results(resume_path) if resume_path else []
+    done_ids = {r.get("id") for r in results}
+    pending_claims = [c for c in claims if c.get("id") not in done_ids]
+    needed_calls = len(pending_claims) * 2
+    print(f"Estimated LLM calls needed: ~{needed_calls} ({len(pending_claims)} pending claims)")
+
+    if pending_claims and not args.skip_quota_check:
+        from backend.services.llm_client import preflight_quota
+
+        q_ok, _rem, q_msg = await preflight_quota(needed_calls)
+        if not q_ok:
+            print(f"ABORTED: {q_msg}")
+            if resume_path and results:
+                _save_resume_results(resume_path, results, len(claims))
+            banner = _format_incomplete_banner(len(results), len(claims))
+            if banner:
+                print(banner)
+            return 2
+
+    print(
+        f"Eval: {len(claims)} claims ({len(results)} resumed, {len(pending_claims)} pending), "
+        f"judge_variant={args.judge_variant}"
+    )
     print(f"{'=' * 70}")
 
-    results = []
-    for i, claim in enumerate(claims, 1):
-        print(f"[{i}/{len(claims)}] {claim['claim'][:60]}...", end=" ")
+    stopped_on_quota = False
+    for idx, claim in enumerate(pending_claims, len(results) + 1):
+        print(f"[{idx}/{len(claims)}] {claim['claim'][:60]}...", end=" ")
         result = await _eval_one_claim(claim, args.judge_variant)
+        if result.get("status") == "QUOTA":
+            stopped_on_quota = True
+            print(f"\nSTOPPED: provider quota exhausted ({result.get('error', '')})")
+            break
         results.append(result)
+        if resume_path:
+            _save_resume_results(resume_path, results, len(claims))
         print(f"  -> {result.get('verdict', 'ERROR')} (expected: {result.get('expected')})", end="")
         if result.get("status") == "FAIL":
             print(f"  MISMATCH: expected {result.get('expected')}, got {result.get('verdict')}")
@@ -203,14 +287,19 @@ async def main() -> int:
             print(
                 f"  (raw_confidence={result.get('raw_confidence')}, confidence={result.get('confidence')})"
             )
+        else:
+            print()
         if args.pause_seconds > 0:
             await asyncio.sleep(args.pause_seconds)
 
     # Summary (verdict-only accuracy)
     metrics = compute_eval_metrics(results)
     failed = int(metrics["failed"]) + int(metrics["errors"])
+    banner = _format_incomplete_banner(int(metrics["evaluated"]), len(claims))
 
     print(f"\n{'=' * 70}")
+    if banner:
+        print(banner)
     print(
         f"VERDICT SUMMARY: exact={metrics['exact_matches']}/{metrics['evaluated']} "
         f"({metrics['exact_accuracy_pct']:.1f}%) | "
@@ -238,6 +327,8 @@ async def main() -> int:
         for line in _format_source_quality_report(results):
             print(line)
 
+    if stopped_on_quota or banner:
+        return 1
     return 0 if failed == 0 else 1
 
 
