@@ -25,7 +25,7 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 
-# Ticker validation: allow symbols like AAPL, TATAMOTORS.NS, ^GSPC, etc.
+# Ticker validation: allow symbols like AAPL, RELIANCE.NS, ^GSPC, etc.
 TICKER_RE = re.compile(r"^[A-Z0-9.\-^=]{1,15}$")
 
 # Simple in-memory cache: ticker -> (timestamp, result)
@@ -71,7 +71,7 @@ async def _get_company_name_cached(ticker: str) -> Optional[str]:
     """Resolve the company name for a ticker from yfinance info.
 
     Results are cached for 1 hour. Falls back to the ticker stem
-    (e.g. ``AAPL`` from ``AAPL``, ``TATAMOTORS`` from ``TATAMOTORS.NS``)
+    (e.g. ``AAPL`` from ``AAPL``, ``RELIANCE`` from ``RELIANCE.NS``)
     when yfinance has no name or the lookup fails. The lookup runs on a
     thread with a short timeout so it never blocks the event loop.
     """
@@ -304,7 +304,7 @@ class ScoutAgent:
             Dict containing complete analysis results
         """
         try:
-            ticker = task.get("ticker", "TATAMOTORS.NS")
+            ticker = task.get("ticker", "RELIANCE.NS")
             settings = get_settings()
             demo_mode = bool(settings.DEMO_MODE)
             is_demo_ticker = (ticker or "").upper() == "DEMO.NS"
@@ -510,7 +510,7 @@ if __name__ == "__main__":
 
     async def main():
         result = await get_scout_agent().process_task(
-            {"ticker": "TATAMOTORS.NS", "type": "volatility_check"}
+            {"ticker": "RELIANCE.NS", "type": "volatility_check"}
         )
         logger.info("\n" + "=" * 60)
         logger.info("SCOUT AGENT TEST RESULTS")

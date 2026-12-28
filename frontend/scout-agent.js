@@ -100,4 +100,13 @@
       }
     });
 
+    document.querySelectorAll('#tickerChips [data-ticker]').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        const input = document.getElementById('tickerInput');
+        if (input) {
+          input.value = chip.getAttribute('data-ticker') || '';
+        }
+      });
+    });
+
     window.addEventListener('DOMContentLoaded', init);

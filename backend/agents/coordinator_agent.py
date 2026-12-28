@@ -96,7 +96,7 @@ class CoordinatorAgent:
             active_battles = [
                 {
                     "id": 1,
-                    "ticker": "TATAMOTORS.NS",
+                    "ticker": "RELIANCE.NS",
                     "deploy_price": 945.50,
                     "strategy": "cease_desist",
                     "status": "active",

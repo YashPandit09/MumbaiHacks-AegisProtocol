@@ -81,9 +81,16 @@
     <section class="card section-card" id="analyze">
       <h3>Analyze A Stock</h3>
       <form id="analyzeForm" style="display:flex; gap:0.5rem;">
-        <input id="tickerInput" placeholder="e.g., TATAMOTORS.NS" style="flex:1; padding:0.6rem;" />
+        <input id="tickerInput" value="DEMO.NS" placeholder="e.g., RELIANCE.NS" style="flex:1; padding:0.6rem;" />
         <button type="submit" class="toggle-btn">Analyze</button>
       </form>
+      <div id="tickerChips" style="display:flex; flex-wrap:wrap; gap:0.4rem;">
+        <button type="button" class="pill" data-ticker="RELIANCE.NS">RELIANCE.NS</button>
+        <button type="button" class="pill" data-ticker="TCS.NS">TCS.NS</button>
+        <button type="button" class="pill" data-ticker="INFY.NS">INFY.NS</button>
+        <button type="button" class="pill" data-ticker="AAPL">AAPL</button>
+        <button type="button" class="pill" data-ticker="DEMO.NS">DEMO.NS</button>
+      </div>
       <div class="claims-grid" id="stockResult"></div>
       <details open>
         <summary style="cursor:pointer; font-weight:600">Company News</summary>

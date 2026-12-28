@@ -24,7 +24,7 @@ async def test_scout_agent():
         scout = ScoutAgent()
 
         # Test crash detection
-        result = await scout.check_stock_impact("TATAMOTORS.NS")
+        result = await scout.check_stock_impact("RELIANCE.NS")
 
         if result:
             print("✅ Scout Agent functional")
@@ -56,7 +56,7 @@ async def test_trending_agent():
         result = trending.process_task(
             {
                 "mode": "hunt",
-                "target_ticker": "TATAMOTORS.NS",
+                "target_ticker": "RELIANCE.NS",
                 "crash_time": "2025-11-27T15:00:00",
                 "search_window_minutes": 60,
             }

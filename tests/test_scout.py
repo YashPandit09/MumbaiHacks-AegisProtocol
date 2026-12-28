@@ -26,7 +26,17 @@ from backend.agents.scout_agent import (
 
 class TestTickerValidation:
     def test_valid_tickers(self):
-        for t in ["AAPL", "TATAMOTORS.NS", "^GSPC", "BRK-A", "MSFT=", "XYZ123"]:
+        for t in [
+            "AAPL",
+            "RELIANCE.NS",
+            "TCS.NS",
+            "INFY.NS",
+            "DEMO.NS",
+            "^GSPC",
+            "BRK-A",
+            "MSFT=",
+            "XYZ123",
+        ]:
             _validate_ticker(t)  # should not raise
 
     def test_invalid_tickers(self):
