@@ -285,6 +285,8 @@ def update_claim_final_result(
     reasoning: str,
     search_provider: Optional[str] = None,
     grounded: Optional[bool] = None,
+    model_used: Optional[str] = None,
+    fallback_used: Optional[bool] = None,
 ) -> Dict:
     """
     Update a claim with final investigation results.
@@ -322,6 +324,10 @@ def update_claim_final_result(
             row["search_provider"] = search_provider
         if grounded is not None:
             row["grounded"] = grounded
+        if model_used is not None:
+            row["model_used"] = model_used
+        if fallback_used is not None:
+            row["fallback_used"] = bool(fallback_used)
         row["status"] = "completed"
         row["updated_at"] = datetime.now(timezone.utc).isoformat()
         logger.info(f"[Database] [Memory] Claim {claim_id} updated with final results successfully")
@@ -340,11 +346,16 @@ def update_claim_final_result(
         payload["search_provider"] = search_provider
     if grounded is not None:
         payload["grounded"] = grounded
+    if model_used is not None:
+        payload["model_used"] = model_used
+    if fallback_used is not None:
+        payload["fallback_used"] = bool(fallback_used)
     try:
         try:
             response = sb.table("claims").update(payload).eq("id", claim_id).execute()
         except Exception as col_err:
-            if ("search_provider" in payload or "grounded" in payload) and (
+            opt_keys = ("search_provider", "grounded", "model_used", "fallback_used")
+            if any(k in payload for k in opt_keys) and (
                 "column" in str(col_err).lower() or "schema" in str(col_err).lower()
             ):
                 if not _missing_claim_cols_warned:
@@ -352,8 +363,8 @@ def update_claim_final_result(
                         f"[Database] claims optional columns missing ({col_err}) — storing without them"
                     )
                     _missing_claim_cols_warned = True
-                payload.pop("search_provider", None)
-                payload.pop("grounded", None)
+                for k in opt_keys:
+                    payload.pop(k, None)
                 response = sb.table("claims").update(payload).eq("id", claim_id).execute()
             else:
                 raise

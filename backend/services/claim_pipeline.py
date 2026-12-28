@@ -27,7 +27,7 @@ from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, Field
 
 from backend.config import get_settings
-from backend.services.llm_client import LLMNotConfigured, generate_json
+from backend.services.llm_client import LLMNotConfigured, generate_json, get_last_call_metadata
 from backend.services.prompt_safety import sanitize_untrusted_text, wrap_claim
 from backend.services.search_client import (
     SearchResult,
@@ -557,6 +557,7 @@ async def verify_claim_grounded(claim_text: str) -> Dict[str, Any]:
         verdict = "Unverified"
         confidence = min(confidence, 0.5)
 
+    llm_meta = get_last_call_metadata()
     return {
         "verdict": verdict,
         "confidence": confidence,
@@ -566,4 +567,6 @@ async def verify_claim_grounded(claim_text: str) -> Dict[str, Any]:
         "grounded": grounded,
         "search_provider": provider.name,
         "evidence": validated_evidence,
+        "model_used": llm_meta.get("model_used"),
+        "fallback_used": bool(llm_meta.get("fallback_used", False)),
     }

@@ -10,7 +10,7 @@ from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
 from backend.config import get_settings
-from backend.services.llm_client import get_daily_budget_status
+from backend.services.llm_client import get_daily_budget_status, get_rate_limit_status
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +41,7 @@ async def readyz():
         "admin_api_key": "configured" if get_settings().has_admin_key else "missing",
         "twilio": "configured" if get_settings().has_twilio else "missing",
         "llm_daily_budget": get_daily_budget_status(),
+        "llm_rate_limits": get_rate_limit_status(),
     }
 
     # Core path is healthy if we have LLM or DEMO_MODE

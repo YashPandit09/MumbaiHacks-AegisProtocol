@@ -168,6 +168,8 @@ async def get_claim_status(claim_id: str):
             "explanation": claim.get("reasoning"),
             "grounded": bool(claim.get("grounded", False)),
             "search_provider": claim.get("search_provider"),
+            "model_used": claim.get("model_used"),
+            "fallback_used": bool(claim.get("fallback_used", False)),
             "error_message": claim.get("error_message"),
             "evidence": evidence_list,
             "created_at": claim.get("created_at"),

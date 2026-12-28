@@ -990,13 +990,13 @@ async def test_llm_long_retry_after_fails_fast_unless_allow_wait(monkeypatch, fa
     fake = fake_llm_factory([])
     fake.chat.completions.create = _always_429
 
-    # User-facing (default allow_wait=False): fails fast without sleeping or fallback wait
+    # User-facing (default allow_wait=False): tries fallback once, then fails fast without sleeping
     with pytest.raises(llm_client.LLMRateLimited) as exc_info:
         await llm_client.generate_text("hi", client=fake)
     assert exc_info.value.status_code == 429
     assert exc_info.value.retry_after == 60.0
     assert sleeps == []
-    assert calls == 1
+    assert calls == 2
 
     # allow_wait=True: sleeps instead of failing fast
     llm_client.reset_llm_state()

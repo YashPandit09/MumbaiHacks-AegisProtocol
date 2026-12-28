@@ -99,6 +99,8 @@ async def _process_claim_pipeline(claim_id: str) -> None:
         reasoning=result.get("explanation", ""),
         search_provider=result.get("search_provider"),
         grounded=result.get("grounded"),
+        model_used=result.get("model_used"),
+        fallback_used=result.get("fallback_used"),
     )
 
     logger.info(

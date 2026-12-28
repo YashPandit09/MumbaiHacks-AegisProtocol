@@ -92,6 +92,20 @@
           providerBadge.textContent = `Search: ${data.search_provider}`;
           metaDiv.appendChild(providerBadge);
         }
+
+        if (data.model_used) {
+          const modelBadge = document.createElement('span');
+          modelBadge.className = 'badge';
+          modelBadge.textContent = `Model: ${data.model_used}`;
+          metaDiv.appendChild(modelBadge);
+        }
+
+        if (data.fallback_used) {
+          const fallbackBadge = document.createElement('span');
+          fallbackBadge.className = 'badge';
+          fallbackBadge.textContent = 'answered by fallback model';
+          metaDiv.appendChild(fallbackBadge);
+        }
         statusContent.appendChild(metaDiv);
 
         if (data.confidence !== null && data.confidence !== undefined) {

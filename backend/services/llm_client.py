@@ -21,6 +21,7 @@ Features:
 from __future__ import annotations
 
 import asyncio
+from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 import json
 import logging
@@ -89,9 +90,16 @@ class LLMRateLimited(LLMError):
     status_code = 429
     error_code = "llm_rate_limited"
 
-    def __init__(self, message: str, retry_after: Optional[float] = None):
+    def __init__(
+        self,
+        message: str,
+        retry_after: Optional[float] = None,
+        *,
+        is_daily_quota: bool = False,
+    ):
         super().__init__(message)
         self.retry_after = retry_after
+        self.is_daily_quota = is_daily_quota
 
 
 class LLMBudgetExhausted(LLMError):
@@ -156,7 +164,7 @@ class _LLMState:
     """
 
     def __init__(self) -> None:
-        self.cooldown_until: float = 0.0
+        self.cooldown_until_by_model: dict[str, float] = {}
         self.downgrade_cache: dict[tuple[str, str], bool] = {}
         self._semaphores: dict[int, asyncio.Semaphore] = {}
         self.daily_budget_day: str = ""
@@ -202,16 +210,19 @@ class _LLMState:
             self._semaphores[key] = sem
         return sem
 
-    def set_cooldown(self, retry_after: Optional[float]) -> None:
-        """Set a cooldown timestamp so concurrent callers wait instead of stampeding."""
-        if retry_after is not None:
-            self.cooldown_until = time.monotonic() + min(retry_after, 60.0)
-        else:
-            self.cooldown_until = time.monotonic() + 5.0
+    def set_cooldown(self, model: str, retry_after: Optional[float]) -> None:
+        """Set a per-model cooldown timestamp so concurrent callers wait or fall back."""
+        delay = min(retry_after, 60.0) if retry_after is not None else 5.0
+        self.cooldown_until_by_model[model] = time.monotonic() + max(0.0, delay)
 
-    def cooldown_remaining(self) -> float:
-        """Return seconds remaining in the cooldown, or 0 if none."""
-        return max(0.0, self.cooldown_until - time.monotonic())
+    def cooldown_remaining(self, model: Optional[str] = None) -> float:
+        """Return seconds remaining in cooldown for a model (or max across models if None)."""
+        now = time.monotonic()
+        if model is not None:
+            return max(0.0, self.cooldown_until_by_model.get(model, 0.0) - now)
+        if not self.cooldown_until_by_model:
+            return 0.0
+        return max(0.0, max(self.cooldown_until_by_model.values()) - now)
 
     def is_downgraded(self, model: str, schema_name: str) -> bool:
         """Check if (model, schema_name) has been cached as schema-downgraded."""
@@ -223,7 +234,7 @@ class _LLMState:
 
     def reset(self) -> None:
         """Clear all mutable state."""
-        self.cooldown_until = 0.0
+        self.cooldown_until_by_model.clear()
         self.downgrade_cache.clear()
         self._semaphores.clear()
         self.daily_budget_day = ""
@@ -233,12 +244,22 @@ class _LLMState:
 # Single shared state instance.
 _state = _LLMState()
 
+_last_call_meta: ContextVar[Optional[Dict[str, Any]]] = ContextVar("_last_call_meta", default=None)
+
+
+def get_last_call_metadata() -> Dict[str, Any]:
+    """Return metadata (model_used, fallback_used) from the most recent LLM call in this task."""
+    meta = _last_call_meta.get()
+    if meta is None:
+        return {"model_used": None, "fallback_used": False}
+    return dict(meta)
+
 
 class LLMMetrics:
     """Resettable LLM client metrics for observability and verify_all reporting.
 
     Tracks: calls, tokens (prompt/completion/total), 429s, fallbacks,
-    downgrades, cache hits.
+    downgrades, cache hits, and last-seen per-model rate-limit headers.
     """
 
     def __init__(self) -> None:
@@ -248,18 +269,33 @@ class LLMMetrics:
         self.fallback_count: int = 0
         self.schema_downgrade_count: int = 0
         self.cache_hits: int = 0
+        self.last_rate_limits: Dict[str, Dict[str, Any]] = {}
 
     def reset(self) -> None:
-        """Reset all counters to zero."""
+        """Reset all counters and rate-limit snapshots."""
         self.calls = 0
         self.tokens = 0
         self.rate_limited_count = 0
         self.fallback_count = 0
         self.schema_downgrade_count = 0
         self.cache_hits = 0
+        self.last_rate_limits.clear()
+
+    def record_rate_limits(self, model: str, info: Dict[str, Any]) -> None:
+        """Store last-seen rate-limit header values for a model (no secrets)."""
+        if not model or not info:
+            return
+        entry = dict(self.last_rate_limits.get(model, {}))
+        entry.update(info)
+        entry["updated_at"] = datetime.now(timezone.utc).isoformat()
+        self.last_rate_limits[model] = entry
+
+    def rate_limit_snapshot(self) -> Dict[str, Dict[str, Any]]:
+        """Return a copy of last-seen per-model rate-limit header state."""
+        return {m: dict(v) for m, v in self.last_rate_limits.items()}
 
     def snapshot(self) -> Dict[str, int]:
-        """Return a copy of all counters as a dict."""
+        """Return a copy of all numeric counters as a dict."""
         return {
             "calls": self.calls,
             "tokens": self.tokens,
@@ -275,7 +311,7 @@ _metrics = LLMMetrics()
 
 
 def reset_llm_state() -> None:
-    """Reset all mutable LLM client state (cooldown, downgrade cache, semaphores, metrics).
+    """Reset all mutable LLM client state (cooldowns, downgrade cache, semaphores, metrics).
 
     Tests call this between runs so state from one test (e.g. a 429 cooldown or
     a cached schema downgrade) cannot leak into another test or into a verify_all
@@ -283,11 +319,17 @@ def reset_llm_state() -> None:
     """
     _state.reset()
     _metrics.reset()
+    _last_call_meta.set(None)
 
 
 def get_llm_metrics() -> LLMMetrics:
     """Return the shared LLM metrics instance (for testing / verify_all reporting)."""
     return _metrics
+
+
+def get_rate_limit_status() -> Dict[str, Dict[str, Any]]:
+    """Return last-seen rate-limit header data per model (for /api/readyz)."""
+    return _metrics.rate_limit_snapshot()
 
 
 def get_daily_budget_status() -> Dict[str, Any]:
@@ -326,14 +368,15 @@ def _get_semaphore() -> asyncio.Semaphore:
     return _state._semaphore_for_loop()
 
 
-def _set_cooldown(retry_after: Optional[float]) -> None:
-    """Set a shared cooldown timestamp so concurrent callers wait instead of stampeding."""
-    _state.set_cooldown(retry_after)
+def _set_cooldown(retry_after: Optional[float], model: Optional[str] = None) -> None:
+    """Set a per-model cooldown timestamp so concurrent callers wait or fall back."""
+    target = model or get_settings().LLM_MODEL
+    _state.set_cooldown(target, retry_after)
 
 
-def _get_cooldown_remaining() -> float:
-    """Return seconds remaining in the shared cooldown, or 0 if none."""
-    return _state.cooldown_remaining()
+def _get_cooldown_remaining(model: Optional[str] = None) -> float:
+    """Return seconds remaining in cooldown for a model (or max across models if None)."""
+    return _state.cooldown_remaining(model)
 
 
 def _is_downgraded(model: str, schema_name: str) -> bool:
@@ -473,22 +516,59 @@ def _make_strict_schema(node: Any) -> Any:
     return node
 
 
+def _is_daily_quota_error(exc: Exception) -> bool:
+    """Return True if a 429 error message indicates a daily request cap (RPD)."""
+    msg = str(exc or "").lower()
+    return "requests per day" in msg or "rpd" in msg
+
+
+def _extract_rate_limit_headers(headers: Any) -> Dict[str, Any]:
+    """Parse standard rate-limit headers from an httpx/SDK response headers mapping."""
+    if not headers:
+        return {}
+    lower_map = {str(k).lower(): v for k, v in headers.items()}
+    out: Dict[str, Any] = {}
+    for hdr, field_name in (
+        ("x-ratelimit-remaining-requests", "remaining_requests"),
+        ("x-ratelimit-remaining-tokens", "remaining_tokens"),
+    ):
+        val = lower_map.get(hdr)
+        if val is not None:
+            try:
+                out[field_name] = int(float(val))
+            except (TypeError, ValueError):
+                pass
+    reset_req = lower_map.get("x-ratelimit-reset-requests")
+    if reset_req is not None:
+        out["reset_requests"] = str(reset_req)[:64]
+    retry_after = lower_map.get("retry-after")
+    if retry_after is not None:
+        try:
+            out["retry_after"] = max(0.0, min(float(retry_after), 60.0))
+        except (TypeError, ValueError):
+            pass
+    return out
+
+
+def _record_headers_from_obj(model: str, obj: Any) -> Dict[str, Any]:
+    """Extract and record rate-limit headers from an SDK response or exception object."""
+    headers = getattr(obj, "headers", None)
+    if headers is None:
+        raw_resp = getattr(obj, "response", None) or getattr(obj, "_raw_response", None)
+        headers = getattr(raw_resp, "headers", None) if raw_resp is not None else None
+    info = _extract_rate_limit_headers(headers)
+    if info:
+        _metrics.record_rate_limits(model, info)
+    return info
+
+
 def _extract_retry_after(exc: Exception) -> Optional[float]:
     """Extract Retry-After delay in seconds from an OpenAI SDK exception if present."""
     resp = getattr(exc, "response", None)
     if resp is None:
         return None
-    headers = getattr(resp, "headers", None)
-    if not headers:
-        return None
-    val = headers.get("retry-after") or headers.get("Retry-After")
-    if val is None:
-        return None
-    try:
-        delay = float(val)
-        return max(0.0, min(delay, 60.0))
-    except (TypeError, ValueError):
-        return None
+    info = _extract_rate_limit_headers(getattr(resp, "headers", None))
+    return info.get("retry_after")
 
 
 _MAX_LOG_MSG_CHARS = 200
@@ -588,18 +668,18 @@ async def _call_once_with_retries(
         settings = get_settings()
         max_wait = settings.LLM_MAX_WAIT_SECONDS
 
-        # Check shared cooldown before starting (user-facing calls fail fast if > max_wait)
-        cooldown_remaining = _get_cooldown_remaining()
+        # Check per-model cooldown before starting (user-facing calls fail fast if > max_wait)
+        cooldown_remaining = _get_cooldown_remaining(model)
         if cooldown_remaining > 0:
             if not allow_wait and cooldown_remaining > max_wait:
                 raise LLMRateLimited(
-                    f"LLM shared cooldown {cooldown_remaining:.1f}s exceeds max wait {max_wait}s",
+                    f"LLM cooldown for model={model} {cooldown_remaining:.1f}s exceeds max wait {max_wait}s",
                     retry_after=cooldown_remaining,
                 )
             logger.warning(
-                "LLM shared cooldown active; waiting %.2fs before call (model=%s)",
-                cooldown_remaining,
+                "LLM cooldown active for model=%s; waiting %.2fs before call",
                 model,
+                cooldown_remaining,
             )
             await asyncio.sleep(cooldown_remaining)
 
@@ -632,6 +712,7 @@ async def _call_once_with_retries(
             )
             try:
                 resp = await client.chat.completions.create(**kwargs)
+                _record_headers_from_obj(model, resp)
                 choice = resp.choices[0] if resp.choices else None
                 raw_content = getattr(getattr(choice, "message", None), "content", None)
                 if not raw_content or not str(raw_content).strip():
@@ -693,8 +774,20 @@ async def _call_once_with_retries(
             except RateLimitError as exc:
                 last_exc = exc
                 record_llm_429()
-                retry_after = _extract_retry_after(exc)
-                _set_cooldown(retry_after)
+                header_info = _record_headers_from_obj(model, exc)
+                retry_after = header_info.get("retry_after")
+                is_daily = _is_daily_quota_error(exc)
+                _set_cooldown(retry_after, model=model)
+                if is_daily:
+                    logger.warning(
+                        "LLM daily quota (RPD) exhausted for model=%s; skipping retries on this model",
+                        model,
+                    )
+                    raise LLMRateLimited(
+                        f"LLM daily quota exhausted for model={model}: {_redact_message(str(exc))}",
+                        retry_after=retry_after,
+                        is_daily_quota=True,
+                    ) from exc
                 # Respect max wait before checking attempts
                 max_wait = get_settings().LLM_MAX_WAIT_SECONDS
                 delay = (
@@ -783,8 +876,14 @@ async def _call_once_with_retries(
                     ) from exc
                 if exc.status_code == 429:
                     record_llm_429()
-                    _set_cooldown(_extract_retry_after(exc))
-                    raise LLMRateLimited(f"LLM rate limited: {exc}") from exc
+                    header_info = _record_headers_from_obj(model, exc)
+                    retry_after = header_info.get("retry_after")
+                    _set_cooldown(retry_after, model=model)
+                    raise LLMRateLimited(
+                        f"LLM rate limited: {exc}",
+                        retry_after=retry_after,
+                        is_daily_quota=_is_daily_quota_error(exc),
+                    ) from exc
                 raise LLMResponseError(f"LLM API error ({exc.status_code}): {exc}") from exc
 
     if isinstance(last_exc, RateLimitError):
@@ -820,8 +919,30 @@ async def _run_with_fallback(
 
     start = time.monotonic()
     total_attempts = 0
+    has_fallback = bool(fallback_model and fallback_model != primary_model)
 
     try:
+        # If primary is cooling down beyond max_wait (or any cooldown when fallback is ready),
+        # jump straight to fallback instead of sleeping or failing early.
+        primary_cd = _get_cooldown_remaining(primary_model)
+        if primary_cd > 0 and has_fallback:
+            fb_cd = _get_cooldown_remaining(fallback_model)
+            if (
+                fb_cd > 0
+                and not allow_wait
+                and min(primary_cd, fb_cd) > settings.LLM_MAX_WAIT_SECONDS
+            ):
+                shortest = min(primary_cd, fb_cd)
+                raise LLMRateLimited(
+                    f"Both LLM models cooling down (shortest={shortest:.1f}s > max_wait={settings.LLM_MAX_WAIT_SECONDS}s)",
+                    retry_after=shortest,
+                )
+            if fb_cd == 0.0 and (primary_cd > settings.LLM_MAX_WAIT_SECONDS or not allow_wait):
+                raise LLMRateLimited(
+                    f"Primary model={primary_model} cooling down ({primary_cd:.1f}s); trying fallback",
+                    retry_after=primary_cd,
+                )
+
         content, attempts, usage, eff_fmt = await _call_once_with_retries(
             client=active_client,
             model=primary_model,
@@ -836,8 +957,9 @@ async def _run_with_fallback(
         )
         total_attempts += attempts
         latency_ms = int((time.monotonic() - start) * 1000)
-        # Record metrics
+        # Record metrics & metadata
         record_llm_call(usage["total_tokens"])
+        _last_call_meta.set({"model_used": primary_model, "fallback_used": False})
         logger.info(
             "LLM call completed model=%s latency_ms=%d attempts=%d "
             "prompt_tokens=%d completion_tokens=%d total_tokens=%d",
@@ -858,14 +980,6 @@ async def _run_with_fallback(
         raise
 
     except LLMError as primary_err:
-        # On user-facing calls, fail fast if provider asked for a wait exceeding max_wait.
-        if (
-            not allow_wait
-            and isinstance(primary_err, LLMRateLimited)
-            and primary_err.retry_after is not None
-            and primary_err.retry_after > settings.LLM_MAX_WAIT_SECONDS
-        ):
-            raise primary_err
         # Check if this is a validation failure that deserves a repair retry
         if isinstance(primary_err, LLMValidationFailed):
             logger.warning(
@@ -896,6 +1010,7 @@ async def _run_with_fallback(
                 )
                 total_attempts += rb_attempts
                 record_llm_call(usage["total_tokens"])
+                _last_call_meta.set({"model_used": primary_model, "fallback_used": False})
                 latency_ms = int((time.monotonic() - start) * 1000)
                 logger.info(
                     "LLM repair retry completed model=%s latency_ms=%d attempts=%d",
@@ -908,30 +1023,63 @@ async def _run_with_fallback(
                 # Repair failed; fall through to fallback below
                 pass
 
-        if not fallback_model or fallback_model == primary_model:
+        if not has_fallback:
             raise primary_err
+
+        # On rate limit / daily quota: if fallback is also cooling down, fail fast with shortest Retry-After.
+        if isinstance(primary_err, LLMRateLimited):
+            fb_cd = _get_cooldown_remaining(fallback_model)
+            if fb_cd > 0:
+                p_cd = _get_cooldown_remaining(primary_model)
+                candidates = [c for c in (primary_err.retry_after, p_cd, fb_cd) if c and c > 0]
+                shortest = min(candidates) if candidates else fb_cd
+                raise LLMRateLimited(
+                    f"Both models rate limited ({primary_model}, {fallback_model}); retry after {shortest:.1f}s",
+                    retry_after=shortest,
+                ) from primary_err
+
         logger.warning(
             "Primary model=%s failed (%s); attempting one-time fallback model=%s",
             primary_model,
             type(primary_err).__name__,
             fallback_model,
         )
-        content, fb_attempts, usage, eff_fmt = await _call_once_with_retries(
-            client=active_client,
-            model=fallback_model,
-            messages=messages,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            response_format=response_format,
-            reasoning_effort=settings.LLM_REASONING_EFFORT,
-            max_retries=0,
-            schema_name=schema_name,
-            allow_wait=allow_wait,
-        )
+        try:
+            content, fb_attempts, usage, eff_fmt = await _call_once_with_retries(
+                client=active_client,
+                model=fallback_model,
+                messages=messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                response_format=response_format,
+                reasoning_effort=settings.LLM_REASONING_EFFORT,
+                max_retries=0,
+                schema_name=schema_name,
+                allow_wait=allow_wait,
+            )
+        except LLMRateLimited as fb_err:
+            if isinstance(primary_err, LLMRateLimited):
+                candidates = [
+                    c
+                    for c in (
+                        primary_err.retry_after,
+                        fb_err.retry_after,
+                        _get_cooldown_remaining(primary_model),
+                        _get_cooldown_remaining(fallback_model),
+                    )
+                    if c is not None and c > 0
+                ]
+                shortest = min(candidates) if candidates else fb_err.retry_after
+                raise LLMRateLimited(
+                    f"Both models rate limited ({primary_model}, {fallback_model}); retry after {shortest}",
+                    retry_after=shortest,
+                ) from fb_err
+            raise
         total_attempts += fb_attempts
-        # Record fallback
+        # Record fallback & metadata
         record_llm_fallback()
         record_llm_call(usage["total_tokens"])
+        _last_call_meta.set({"model_used": fallback_model, "fallback_used": True})
         latency_ms = int((time.monotonic() - start) * 1000)
         logger.info(
             "LLM fallback completed model=%s latency_ms=%d attempts=%d "
