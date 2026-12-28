@@ -12,6 +12,7 @@ from fastapi import APIRouter, BackgroundTasks, HTTPException
 from pydantic import BaseModel
 
 from backend.config import get_settings
+from backend.log_redaction import truncate_for_log
 from backend.agents.claim_ingestion_agent import ClaimIngestionAgent
 from backend.db import database as db
 from backend.workers.claim_worker import process_claim
@@ -64,12 +65,17 @@ async def submit_claim(request: ClaimSubmitRequest, background_tasks: Background
     4. If new, inserts into database and triggers background processing
     5. Returns claim_id and status immediately
     """
-    logger.info(f"[API] POST /claims/submit - Claim: {request.claim_text[:50]}...")
+    logger.info("[API] POST /claims/submit - Claim: %s", truncate_for_log(request.claim_text))
 
     # Enforce MAX_CLAIM_CHARS -> 422
     settings = get_settings()
     max_chars = settings.MAX_CLAIM_CHARS
     if len(request.claim_text or "") > max_chars:
+        logger.warning(
+            "[API] Claim exceeds MAX_CLAIM_CHARS (%d): %s",
+            max_chars,
+            truncate_for_log(request.claim_text),
+        )
         raise HTTPException(
             status_code=422,
             detail={

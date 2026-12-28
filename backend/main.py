@@ -149,6 +149,13 @@ app = FastAPI(
 app.add_middleware(GZipMiddleware, minimum_size=500)
 
 
+def apply_log_levels(settings) -> None:
+    """Suppress verbose HTTP client loggers when running in production."""
+    if (settings.ENVIRONMENT or "").strip().lower() == "production":
+        for name in ("httpx", "httpx2", "httpcore"):
+            logging.getLogger(name).setLevel(logging.WARNING)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan: startup + shutdown.
@@ -166,6 +173,7 @@ async def lifespan(app: FastAPI):
     try:
         settings = get_settings()
         install_redaction(settings)
+        apply_log_levels(settings)
         logging.basicConfig(
             level=settings.LOG_LEVEL,
             format="ts=%(asctime)s level=%(levelname)s logger=%(name)s "

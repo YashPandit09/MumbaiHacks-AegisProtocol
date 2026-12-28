@@ -140,7 +140,7 @@ Edit `.env` (gitignored — never commit real keys; see [docs/KEY_ROTATION.md](d
 | `TWILIO_*` | WhatsApp/SMS critical alerts | No | https://www.twilio.com/ |
 | `ALLOWED_ORIGINS` | Comma-separated CORS origins (`*` blocked in prod) | No | Default `http://localhost:8000` |
 | `ALLOWED_HOSTS` | Comma-separated `TrustedHostMiddleware` hosts | No | Default `localhost,127.0.0.1,testserver` |
-| `ENABLE_DOCS` | Expose `/api/docs` and `/api/openapi.json` | No | Default `true` (set `false` in prod) |
+| `ENABLE_DOCS` | Expose `/api/docs` and `/api/openapi.json` | No | Default `true` outside production; `false` when `ENVIRONMENT=production` (if unset) |
 | `MAX_BODY_BYTES` | Max mutating API request body size (`413`) | No | Default `65536` |
 | `RATE_LIMIT_DEFAULT` | General API requests/min per IP (`429`) | No | Default `60` |
 | `RATE_LIMIT_SIDE_EFFECT` | Side-effect `POST` requests/min per IP (`429`) | No | Default `10` |

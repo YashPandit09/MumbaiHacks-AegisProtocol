@@ -147,7 +147,7 @@ class Settings(BaseSettings):
     ADMIN_API_KEY: Optional[SecretStr] = Field(default=None)
     ALLOWED_ORIGINS: str = Field(default="http://localhost:8000")
     ALLOWED_HOSTS: str = Field(default="localhost,127.0.0.1,testserver")
-    ENABLE_DOCS: bool = Field(default=True)
+    ENABLE_DOCS: Optional[bool] = Field(default=None)
     MAX_BODY_BYTES: int = Field(default=65536)
     RATE_LIMIT_DEFAULT: int = Field(default=60)
     RATE_LIMIT_SIDE_EFFECT: int = Field(default=10)
@@ -191,6 +191,12 @@ class Settings(BaseSettings):
         "case_sensitive": True,
         "extra": "ignore",
     }
+
+    @model_validator(mode="after")
+    def _resolve_enable_docs(self) -> "Settings":
+        if self.ENABLE_DOCS is None:
+            self.ENABLE_DOCS = self.ENVIRONMENT.strip().lower() != "production"
+        return self
 
     @model_validator(mode="after")
     def _warn_if_fallback_equals_primary(self) -> "Settings":

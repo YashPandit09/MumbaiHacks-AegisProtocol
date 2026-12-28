@@ -17,6 +17,7 @@ import numpy as np
 import yfinance as yf
 
 from backend.config import get_settings
+from backend.log_redaction import truncate_for_log
 
 
 # Configure logging
@@ -49,7 +50,7 @@ class TickerNotFound(Exception):
 
 def _validate_ticker(ticker: str) -> None:
     if not TICKER_RE.match(ticker or ""):
-        raise TickerNotFound(f"Invalid ticker symbol: {ticker!r}")
+        raise TickerNotFound(f"Invalid ticker symbol: {truncate_for_log(ticker)!r}")
 
 
 def _get_from_cache(ticker: str) -> Optional[Dict]:
@@ -309,7 +310,7 @@ class ScoutAgent:
             is_demo_ticker = (ticker or "").upper() == "DEMO.NS"
             use_demo = demo_mode or is_demo_ticker
 
-            logger.info(f"🔍 Processing Scout task for ticker: {ticker}")
+            logger.info("🔍 Processing Scout task for ticker: %s", truncate_for_log(ticker))
 
             if use_demo:
                 # Deterministic synthetic demo payload
@@ -389,7 +390,11 @@ class ScoutAgent:
             return result
 
         except TickerNotFound as e:
-            logger.error(f"Ticker not found for {task.get('ticker', 'UNKNOWN')}: {e}")
+            logger.warning(
+                "Ticker not found for %s: %s",
+                truncate_for_log(task.get("ticker", "UNKNOWN")),
+                e,
+            )
             raise
         except MarketDataUnavailable as e:
             logger.error(f"Market data unavailable for {task.get('ticker', 'UNKNOWN')}: {e}")

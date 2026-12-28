@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 
 from backend.auth import require_admin
 from backend.config import get_settings
+from backend.log_redaction import truncate_for_log
 from backend.agents.scout_agent import (
     ScoutAgent,
     MarketDataUnavailable,
@@ -245,7 +246,7 @@ async def analyze_stock_live(request: ScoutAnalyzeRequest):
 
     Returns stock metrics, company news, CEO news, and market analysis.
     """
-    logger.info(f"[API] POST /scout/analyze - ticker={request.ticker}")
+    logger.info("[API] POST /scout/analyze - ticker=%s", truncate_for_log(request.ticker))
 
     settings = get_settings()
     demo_mode = bool(settings.DEMO_MODE)
@@ -260,7 +261,7 @@ async def analyze_stock_live(request: ScoutAnalyzeRequest):
         # MarketDataUnavailable which we map to HTTP errors below).
         # For DEMO.NS or DEMO_MODE, process_task returns synthetic data
         # with NO network calls.
-        logger.info(f"Fetching stock data for {request.ticker}")
+        logger.info("Fetching stock data for %s", truncate_for_log(request.ticker))
         stock_data = await scout.process_task({"ticker": request.ticker})
 
         # Company name: for demo mode / DEMO.NS, skip yfinance lookup entirely
@@ -330,7 +331,7 @@ async def analyze_stock_live(request: ScoutAnalyzeRequest):
         return result
 
     except TickerNotFound as e:
-        logger.warning(f"[API] Ticker not found: {request.ticker} — {e}")
+        logger.warning("[API] Ticker not found: %s — %s", truncate_for_log(request.ticker), e)
         raise HTTPException(
             status_code=404,
             detail={

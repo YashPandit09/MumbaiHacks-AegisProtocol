@@ -12,6 +12,14 @@ import re
 from backend.config import _is_placeholder, get_settings
 
 
+def truncate_for_log(value: object, limit: int = 20) -> str:
+    """Truncate untrusted user input for logs, appending original length when truncated."""
+    text = "" if value is None else str(value)
+    if len(text) <= limit:
+        return text
+    return f"{text[:limit]}... (len={len(text)})"
+
+
 def _secret_values(settings) -> list:
     """Collect all configured secret values that should be redacted."""
     values = []
@@ -94,7 +102,7 @@ def install_redaction(settings=None) -> None:
             handler.addFilter(redactor)
 
     # httpx / openai client logging
-    for name in ("httpx", "openai", "httpcore"):
+    for name in ("httpx", "httpx2", "openai", "httpcore"):
         lg = logging.getLogger(name)
         lg.addFilter(redactor)
         for handler in lg.handlers:
