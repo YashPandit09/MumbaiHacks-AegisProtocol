@@ -758,39 +758,17 @@ def section_3_structure(live: bool = False) -> None:
     ]
     ticker_fails = []
     try:
-        from backend.agents.scout_agent import ScoutAgent, TickerNotFound, MarketDataUnavailable
+        from backend.agents.scout_agent import TickerNotFound, _validate_ticker
 
-        scout = ScoutAgent()
         for ticker, should_pass in ticker_tests:
             try:
-                result = asyncio.run(scout.process_task({"ticker": ticker}))
+                _validate_ticker(ticker)
             except TickerNotFound:
-                # Invalid ticker format correctly raises TickerNotFound
                 if should_pass:
                     ticker_fails.append((ticker, "should pass but raised TickerNotFound"))
-                # should_pass=False: correct behavior — invalid ticker rejected
                 continue
-            except MarketDataUnavailable:
-                # No network/data — not an invalid-ticker rejection
-                if should_pass:
-                    pass  # valid ticker, could not fetch data — acceptable
-                else:
-                    ticker_fails.append((ticker, "should fail but got market_data_unavailable"))
-                continue
-            if should_pass:
-                if (
-                    result.get("status") == "failed"
-                    and result.get("error_code") == "market_data_unavailable"
-                ):
-                    if "Invalid ticker" in str(result.get("error", "")):
-                        ticker_fails.append((ticker, "should pass but rejected as invalid ticker"))
-            else:
-                if not (
-                    result.get("status") == "failed"
-                    and result.get("error_code") == "market_data_unavailable"
-                ):
-                    if "Invalid ticker" not in str(result.get("error", "")):
-                        ticker_fails.append((ticker, "should fail but didn't"))
+            if not should_pass:
+                ticker_fails.append((ticker, "should fail but didn't"))
     except Exception as e:
         record(sec, "3.4 Ticker regex validation", "FAIL", f"Exception: {e}")
         ticker_fails = [("scout_agent", "exception")]

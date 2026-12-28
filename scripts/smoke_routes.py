@@ -114,16 +114,11 @@ def install_socket_guard() -> None:
     socket.create_connection = _guarded_create_connection  # type: ignore[assignment]
 
 
-def install_hermetic_mocks(mode: str) -> None:
-    """Monkeypatch LLM/search/feed network layers for hermetic Config 3 runs."""
-    import httpx
-    from types import SimpleNamespace
-    from openai import APITimeoutError, AuthenticationError
+def install_feed_stubs() -> None:
+    """Stub non-LLM external web/RSS/Apify feed calls so smoke tests never touch the network."""
     from backend.agents.personal_agent import PersonalWatchAgent
     from backend.agents.trending_agent import TrendingAgent
-    from backend.services import llm_client, search_client
 
-    # Stub non-LLM external web/RSS calls so smoke tests never touch the internet
     TrendingAgent.fetch_news = lambda self, kw, limit=5: [  # type: ignore[method-assign]
         {
             "title": f"Headline about {kw}",
@@ -144,6 +139,16 @@ def install_hermetic_mocks(mode: str) -> None:
     PersonalWatchAgent.search_social_mentions = (  # type: ignore[method-assign]
         lambda self, vip, official_handle=None, max_results=10: ([], "skipped: hermetic mock")
     )
+
+
+def install_hermetic_mocks(mode: str) -> None:
+    """Monkeypatch LLM/search/feed network layers for hermetic Config 3 runs."""
+    import httpx
+    from types import SimpleNamespace
+    from openai import APITimeoutError, AuthenticationError
+    from backend.services import llm_client, search_client
+
+    install_feed_stubs()
 
     class _MockSearch(search_client.SearchProvider):
         name = "tavily"
@@ -296,11 +301,18 @@ def run_config(config_name: str, env_overrides: dict) -> dict:
         "DEMO_MODE",
         "TAVILY_API_KEY",
         "SEARCH_PROVIDER",
+        "APIFY_TOKEN",
+        "SUPABASE_URL",
+        "SUPABASE_SERVICE_ROLE_KEY",
+        "TWILIO_ACCOUNT_SID",
+        "TWILIO_AUTH_TOKEN",
+        "TWILIO_PHONE_NUMBER",
+        "ADMIN_API_KEY",
     ):
         env.pop(k, None)
     env.update(env_overrides)
 
-    hermetic_setup = ""
+    hermetic_setup = "install_socket_guard()\ninstall_feed_stubs()"
     if config_name == "config-3a-dummy-key-401":
         hermetic_setup = 'install_socket_guard()\ninstall_hermetic_mocks("401")'
     elif config_name == "config-3b-dummy-key-timeout":
@@ -314,7 +326,7 @@ Settings.model_config = {{**Settings.model_config, "env_file": None}}
 get_settings.cache_clear()
 from fastapi.testclient import TestClient
 from main import app
-from smoke_routes import run_and_validate, check_route_table, install_socket_guard, install_hermetic_mocks
+from smoke_routes import run_and_validate, check_route_table, install_socket_guard, install_feed_stubs, install_hermetic_mocks
 
 {hermetic_setup}
 client = TestClient(app)
