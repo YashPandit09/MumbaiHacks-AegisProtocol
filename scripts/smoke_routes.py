@@ -141,6 +141,9 @@ def install_hermetic_mocks(mode: str) -> None:
             "content": "Sample",
         }
     ]
+    PersonalWatchAgent.search_social_mentions = (  # type: ignore[method-assign]
+        lambda self, vip, official_handle=None, max_results=10: ([], "skipped: hermetic mock")
+    )
 
     class _MockSearch(search_client.SearchProvider):
         name = "tavily"

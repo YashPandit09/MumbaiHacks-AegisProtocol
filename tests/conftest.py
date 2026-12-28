@@ -97,8 +97,14 @@ def _hermetic_test_env():
         "env_file": None,
     }
 
-    # Clear cached get_settings()
+    # Clear cached get_settings() and ensure import-time singletons hold no .env Apify client
     get_settings.cache_clear()
+    try:
+        from backend.agents import personal_agent as pa_mod
+
+        pa_mod.personal_watch_agent.apify_client = None
+    except Exception:
+        pass
 
     yield
 
