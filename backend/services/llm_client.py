@@ -21,6 +21,7 @@ Features:
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 import json
 import logging
 import random
@@ -55,6 +56,7 @@ _CODE_FENCE_END_RE = re.compile(r"\s*```$")
 # ---------------------------------------------------------------------------
 # Typed errors
 # ---------------------------------------------------------------------------
+
 
 class LLMError(Exception):
     """Base error for LLM client failures."""
@@ -92,6 +94,17 @@ class LLMRateLimited(LLMError):
         self.retry_after = retry_after
 
 
+class LLMBudgetExhausted(LLMError):
+    """Raised when LLM_DAILY_CALL_BUDGET is reached for the current UTC day."""
+
+    status_code = 503
+    error_code = "llm_budget_exhausted"
+
+    def __init__(self, message: str, retry_after: Optional[int] = None):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
 class LLMTimeout(LLMError):
     """Raised when the LLM request times out after retries."""
 
@@ -108,7 +121,7 @@ class LLMResponseError(LLMError):
 
 class LLMSchemaRejected(LLMError):
     """Raised when provider rejects json_schema response_format (400).
-    
+
     The caller should downgrade to json_object and cache that decision.
     If it escapes retry logic, it maps to HTTP 502 (internal signal).
     """
@@ -119,7 +132,7 @@ class LLMSchemaRejected(LLMError):
 
 class LLMValidationFailed(LLMError):
     """Raised when generation fails schema validation (e.g. json_validate_failed).
-    
+
     The caller should attempt ONE repair retry on the same model, then fallback.
     If it escapes retry logic, it maps to HTTP 502 (internal signal).
     """
@@ -131,6 +144,7 @@ class LLMValidationFailed(LLMError):
 # ---------------------------------------------------------------------------
 # Shared rate-limit cooldown and schema-downgrade cache (process-wide)
 # ---------------------------------------------------------------------------
+
 
 class _LLMState:
     """Mutable LLM client state.
@@ -145,6 +159,35 @@ class _LLMState:
         self.cooldown_until: float = 0.0
         self.downgrade_cache: dict[tuple[str, str], bool] = {}
         self._semaphores: dict[int, asyncio.Semaphore] = {}
+        self.daily_budget_day: str = ""
+        self.daily_budget_used: int = 0
+
+    def _roll_budget_day(self) -> str:
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        if self.daily_budget_day != today:
+            self.daily_budget_day = today
+            self.daily_budget_used = 0
+        return today
+
+    def check_and_consume_budget(self, limit: int) -> None:
+        today = self._roll_budget_day()
+        if limit > 0 and self.daily_budget_used >= limit:
+            now = datetime.now(timezone.utc)
+            nxt = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+            retry_after = max(1, int((nxt - now).total_seconds()) + 1)
+            raise LLMBudgetExhausted(
+                f"LLM daily call budget exhausted ({self.daily_budget_used}/{limit} for {today} UTC).",
+                retry_after=retry_after,
+            )
+        self.daily_budget_used += 1
+
+    def budget_status(self, limit: int) -> Dict[str, Any]:
+        today = self._roll_budget_day()
+        return {
+            "used": self.daily_budget_used,
+            "limit": limit,
+            "utc_day": today,
+        }
 
     def _semaphore_for_loop(self) -> asyncio.Semaphore:
         try:
@@ -183,6 +226,8 @@ class _LLMState:
         self.cooldown_until = 0.0
         self.downgrade_cache.clear()
         self._semaphores.clear()
+        self.daily_budget_day = ""
+        self.daily_budget_used = 0
 
 
 # Single shared state instance.
@@ -243,6 +288,11 @@ def reset_llm_state() -> None:
 def get_llm_metrics() -> LLMMetrics:
     """Return the shared LLM metrics instance (for testing / verify_all reporting)."""
     return _metrics
+
+
+def get_daily_budget_status() -> Dict[str, Any]:
+    """Return current UTC-day LLM call budget usage and configured limit."""
+    return _state.budget_status(get_settings().LLM_DAILY_CALL_BUDGET)
 
 
 def record_llm_call(tokens: int = 0) -> None:
@@ -391,12 +441,12 @@ def get_effective_json_mode(model: Optional[str]) -> str:
 # Helpers
 # ---------------------------------------------------------------------------
 
+
 def is_reasoning_model(model_name: str) -> bool:
     """Return True if the model behaves as a reasoning model."""
     lower = (model_name or "").lower()
     return any(
-        token in lower
-        for token in ("gpt-oss", "o1", "o3", "o4", "deepseek-r1", "qwq", "-r1")
+        token in lower for token in ("gpt-oss", "o1", "o3", "o4", "deepseek-r1", "qwq", "-r1")
     )
 
 
@@ -463,8 +513,7 @@ def _is_schema_rejection(exc: Exception) -> bool:
     ):
         msg = str(exc).lower()
         return any(
-            kw in msg
-            for kw in ("json_schema", "response_format", "schema", "strict", "structured")
+            kw in msg for kw in ("json_schema", "response_format", "schema", "strict", "structured")
         )
     return False
 
@@ -519,11 +568,13 @@ async def _call_once_with_retries(
     reasoning_effort: str,
     max_retries: int,
     schema_name: Optional[str] = None,
+    allow_wait: bool = False,
 ) -> tuple[str, int, Dict[str, int], Optional[Dict[str, Any]]]:
     """Execute chat completion with backoff+jitter retries and schema downgrade.
 
-    Acquires the shared concurrency semaphore, checks the shared 429 cooldown,
-    and caches schema-downgrade decisions per (model, schema_name).
+    Acquires the shared concurrency semaphore, checks the shared 429 cooldown
+    and daily UTC call budget, and caches schema-downgrade decisions per
+    (model, schema_name).
 
     Returns:
         (content, attempts_used, token_usage, effective_response_format)
@@ -534,10 +585,17 @@ async def _call_once_with_retries(
         active_format = response_format
         total_attempts = 1 + max(0, max_retries)
         last_exc: Optional[Exception] = None
+        settings = get_settings()
+        max_wait = settings.LLM_MAX_WAIT_SECONDS
 
-        # Check shared cooldown before starting
+        # Check shared cooldown before starting (user-facing calls fail fast if > max_wait)
         cooldown_remaining = _get_cooldown_remaining()
         if cooldown_remaining > 0:
+            if not allow_wait and cooldown_remaining > max_wait:
+                raise LLMRateLimited(
+                    f"LLM shared cooldown {cooldown_remaining:.1f}s exceeds max wait {max_wait}s",
+                    retry_after=cooldown_remaining,
+                )
             logger.warning(
                 "LLM shared cooldown active; waiting %.2fs before call (model=%s)",
                 cooldown_remaining,
@@ -562,6 +620,7 @@ async def _call_once_with_retries(
             active_format = {"type": "json_object"}
 
         while attempts < total_attempts:
+            _state.check_and_consume_budget(settings.LLM_DAILY_CALL_BUDGET)
             attempts += 1
             kwargs = _build_completion_kwargs(
                 model=model,
@@ -643,7 +702,7 @@ async def _call_once_with_retries(
                     if retry_after is not None
                     else (0.5 * (2 ** (attempts - 1))) + random.uniform(0.0, 0.25)
                 )
-                if delay > max_wait:
+                if delay > max_wait and not allow_wait:
                     raise LLMRateLimited(
                         f"LLM rate limited; max wait {max_wait}s exceeded",
                         retry_after=retry_after,
@@ -750,6 +809,7 @@ async def _run_with_fallback(
     client: Optional[AsyncOpenAI],
     schema_name: Optional[str] = None,
     reasoning_effort: Optional[str] = None,
+    allow_wait: bool = False,
 ) -> tuple[str, str, int, Dict[str, int], Optional[Dict[str, Any]]]:
     """Run primary model with retries, then one-time fallback to LLM_FALLBACK_MODEL."""
     settings = get_settings()
@@ -772,6 +832,7 @@ async def _run_with_fallback(
             reasoning_effort=reasoning_effort or settings.LLM_REASONING_EFFORT,
             max_retries=settings.LLM_MAX_RETRIES,
             schema_name=schema_name,
+            allow_wait=allow_wait,
         )
         total_attempts += attempts
         latency_ms = int((time.monotonic() - start) * 1000)
@@ -789,7 +850,7 @@ async def _run_with_fallback(
         )
         return content, primary_model, total_attempts, usage, eff_fmt
 
-    except (LLMAuthError, LLMNotConfigured):
+    except (LLMAuthError, LLMNotConfigured, LLMBudgetExhausted):
         raise
 
     except LLMResponseError:
@@ -797,6 +858,14 @@ async def _run_with_fallback(
         raise
 
     except LLMError as primary_err:
+        # On user-facing calls, fail fast if provider asked for a wait exceeding max_wait.
+        if (
+            not allow_wait
+            and isinstance(primary_err, LLMRateLimited)
+            and primary_err.retry_after is not None
+            and primary_err.retry_after > settings.LLM_MAX_WAIT_SECONDS
+        ):
+            raise primary_err
         # Check if this is a validation failure that deserves a repair retry
         if isinstance(primary_err, LLMValidationFailed):
             logger.warning(
@@ -857,6 +926,7 @@ async def _run_with_fallback(
             reasoning_effort=settings.LLM_REASONING_EFFORT,
             max_retries=0,
             schema_name=schema_name,
+            allow_wait=allow_wait,
         )
         total_attempts += fb_attempts
         # Record fallback
@@ -887,6 +957,7 @@ async def _run_with_fallback(
 # Public API
 # ---------------------------------------------------------------------------
 
+
 async def generate_text(
     prompt: str,
     *,
@@ -895,6 +966,7 @@ async def generate_text(
     temperature: float = 0.2,
     max_tokens: int = 1024,
     client: Optional[AsyncOpenAI] = None,
+    allow_wait: bool = False,
 ) -> str:
     """Generate a plain-text completion using the configured OpenAI-compatible LLM."""
     messages: List[Dict[str, str]] = []
@@ -909,6 +981,7 @@ async def generate_text(
         response_format=None,
         model=model,
         client=client,
+        allow_wait=allow_wait,
     )
     return _strip_reasoning_and_fences(content)
 
@@ -924,6 +997,7 @@ async def generate_json(
     client: Optional[AsyncOpenAI] = None,
     reasoning_effort: Optional[str] = None,
     schema_name: Optional[str] = None,
+    allow_wait: bool = False,
 ) -> T:
     """Generate a structured JSON response validated against a Pydantic schema.
 
@@ -957,6 +1031,7 @@ async def generate_json(
         client=client,
         schema_name=schema.__name__,
         reasoning_effort=reasoning_effort,
+        allow_wait=allow_wait,
     )
 
     cleaned = _strip_reasoning_and_fences(content)
@@ -991,6 +1066,7 @@ async def generate_json(
                 response_format=eff_fmt,
                 reasoning_effort=settings.LLM_REASONING_EFFORT,
                 max_retries=0,
+                allow_wait=allow_wait,
             )
             record_llm_call(repaired_usage["total_tokens"])
         finally:

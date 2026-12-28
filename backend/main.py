@@ -234,8 +234,13 @@ app.include_router(health_router.router)
 @app.exception_handler(LLMError)
 async def llm_error_handler(request: Request, exc: LLMError):
     """Map typed LLM errors (503/429/504/502) to structured HTTP responses."""
+    headers: dict[str, str] = {}
+    retry_after = getattr(exc, "retry_after", None)
+    if retry_after is not None:
+        headers["Retry-After"] = str(max(1, int(retry_after)))
     return JSONResponse(
         status_code=exc.status_code,
+        headers=headers,
         content={"detail": {"error": exc.message, "code": exc.error_code}},
     )
 

@@ -10,7 +10,13 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from openai import APITimeoutError, AuthenticationError, BadRequestError, PermissionDeniedError, RateLimitError
+from openai import (
+    APITimeoutError,
+    AuthenticationError,
+    BadRequestError,
+    PermissionDeniedError,
+    RateLimitError,
+)
 from pydantic import BaseModel
 
 from backend.config import Settings
@@ -74,6 +80,7 @@ async def test_429_retry_after_honored_then_success(monkeypatch, fake_llm_factor
 @pytest.mark.asyncio
 async def test_3x_timeout_raises_llm_timeout_and_504_in_router(monkeypatch, fake_llm_factory):
     """Repeated timeouts raise LLMTimeout and map to HTTP 504 on routes."""
+
     async def no_sleep(_):
         return None
 
@@ -222,9 +229,7 @@ async def test_llm_validation_failed_maps_to_502_in_router(monkeypatch):
     async def raise_validation_failed(_):
         raise llm_client.LLMValidationFailed("json_validate_failed")
 
-    monkeypatch.setattr(
-        agents_router, "generate_defense_async", raise_validation_failed
-    )
+    monkeypatch.setattr(agents_router, "generate_defense_async", raise_validation_failed)
     client = TestClient(app)
     resp = client.post("/api/defense/generate", json={"rumor_text": "test"})
     assert resp.status_code == 502
@@ -259,6 +264,7 @@ async def test_json_schema_rejected_downgrades_to_json_object(monkeypatch, fake_
 @pytest.mark.asyncio
 async def test_fallback_model_used_after_retries(monkeypatch, fake_llm_factory):
     """After primary model exhausts retries, one-time fallback uses LLM_FALLBACK_MODEL."""
+
     async def no_sleep(_):
         return None
 
@@ -354,6 +360,7 @@ async def test_401_403_raises_llm_auth_error_logs_operator_and_503_in_router(
 # validation failure, unrelated 400)
 # ---------------------------------------------------------------------------
 
+
 @pytest.mark.asyncio
 async def test_b5_concurrency_respects_semaphore(monkeypatch, fake_llm_factory):
     """B5: Concurrent calls never exceed LLM_MAX_CONCURRENCY (default 2)."""
@@ -384,9 +391,11 @@ async def test_b5_concurrency_respects_semaphore(monkeypatch, fake_llm_factory):
         await asyncio.sleep(0.05)
         current_concurrent -= 1
         return SimpleNamespace(
-            choices=[SimpleNamespace(message=SimpleNamespace(
-                content=json.dumps({"verdict": "True", "score": 0.9})
-            ))],
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content=json.dumps({"verdict": "True", "score": 0.9}))
+                )
+            ],
             usage=None,
         )
 
@@ -394,18 +403,15 @@ async def test_b5_concurrency_respects_semaphore(monkeypatch, fake_llm_factory):
     fake.chat.completions.create = slow_create
 
     # Launch 5 concurrent calls
-    results = await asyncio.gather(*[
-        llm_client.generate_json("check", SampleOut, client=fake)
-        for _ in range(5)
-    ])
+    results = await asyncio.gather(
+        *[llm_client.generate_json("check", SampleOut, client=fake) for _ in range(5)]
+    )
     assert max_concurrent <= 2, f"Concurrency exceeded semaphore: max={max_concurrent}"
     assert all(r.verdict == "True" for r in results)
 
 
 @pytest.mark.asyncio
-async def test_b5_429_sets_cooldown_concurrent_call_waits(
-    monkeypatch, fake_llm_factory
-):
+async def test_b5_429_sets_cooldown_concurrent_call_waits(monkeypatch, fake_llm_factory):
     """B5: A 429 sets shared cooldown; a concurrent call waits instead of stampeding."""
     sleeps: list[float] = []
 
@@ -440,9 +446,11 @@ async def test_b5_429_sets_cooldown_concurrent_call_waits(
             raise RateLimitError("rate limited", response=resp, body=None)
         # Second call: success
         return SimpleNamespace(
-            choices=[SimpleNamespace(message=SimpleNamespace(
-                content=json.dumps({"verdict": "True", "score": 0.9})
-            ))],
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content=json.dumps({"verdict": "True", "score": 0.9}))
+                )
+            ],
             usage=None,
         )
 
@@ -465,9 +473,7 @@ async def test_b5_429_sets_cooldown_concurrent_call_waits(
 
 
 @pytest.mark.asyncio
-async def test_b5_exceeding_max_wait_raises_429_with_retry_after(
-    monkeypatch, fake_llm_factory
-):
+async def test_b5_exceeding_max_wait_raises_429_with_retry_after(monkeypatch, fake_llm_factory):
     """B5: Exceeding LLM_MAX_WAIT_SECONDS raises LLMRateLimited with Retry-After."""
     sleeps: list[float] = []
 
@@ -498,9 +504,7 @@ async def test_b5_exceeding_max_wait_raises_429_with_retry_after(
 
 
 @pytest.mark.asyncio
-async def test_b5_downgrade_cached_one_400_across_3_calls(
-    monkeypatch, fake_llm_factory
-):
+async def test_b5_downgrade_cached_one_400_across_3_calls(monkeypatch, fake_llm_factory):
     """B5: Schema downgrade is cached per (model, schema_name); exactly one 400
     across 3 calls with the same model+schema."""
     monkeypatch.setattr(
@@ -534,9 +538,11 @@ async def test_b5_downgrade_cached_one_400_across_3_calls(
                 body=b'{"error":"json_schema not supported"}',
             )
         return SimpleNamespace(
-            choices=[SimpleNamespace(message=SimpleNamespace(
-                content=json.dumps({"verdict": "True", "score": 0.9})
-            ))],
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content=json.dumps({"verdict": "True", "score": 0.9}))
+                )
+            ],
             usage=None,
         )
 
@@ -555,6 +561,7 @@ async def test_b5_json_validate_failed_repair_on_same_model_then_fallback(
     monkeypatch, fake_llm_factory
 ):
     """B5: json_validate_failed -> ONE repair retry on same model, then fallback."""
+
     async def no_sleep(_):
         return None
 
@@ -590,9 +597,11 @@ async def test_b5_json_validate_failed_repair_on_same_model_then_fallback(
             )
         # Third call: success
         return SimpleNamespace(
-            choices=[SimpleNamespace(message=SimpleNamespace(
-                content=json.dumps({"verdict": "False", "score": 0.5})
-            ))],
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content=json.dumps({"verdict": "False", "score": 0.5}))
+                )
+            ],
             usage=None,
         )
 
@@ -691,9 +700,11 @@ async def test_b5_per_loop_semaphore_two_event_loops(monkeypatch, fake_llm_facto
 
     async def success_create(**kwargs):
         return SimpleNamespace(
-            choices=[SimpleNamespace(message=SimpleNamespace(
-                content=json.dumps({"verdict": "True", "score": 0.9})
-            ))],
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content=json.dumps({"verdict": "True", "score": 0.9}))
+                )
+            ],
             usage=None,
         )
 
@@ -756,10 +767,7 @@ async def test_get_effective_json_mode_returns_json_object_for_capability_model(
     llm_client.reset_llm_state()
     assert llm_client.get_effective_json_mode("openai/gpt-oss-120b") == "json_object"
     # Unknown models fall back to LLM_JSON_MODE
-    assert (
-        llm_client.get_effective_json_mode("openai/gpt-oss-20b")
-        == "json_schema"
-    )
+    assert llm_client.get_effective_json_mode("openai/gpt-oss-20b") == "json_schema"
     llm_client.reset_llm_state()
 
 
@@ -791,9 +799,7 @@ async def test_to_strict_json_schema_recursive():
 
 
 @pytest.mark.asyncio
-async def test_capability_table_prevents_json_schema_request(
-    monkeypatch, fake_llm_factory
-):
+async def test_capability_table_prevents_json_schema_request(monkeypatch, fake_llm_factory):
     """E2b: with llm_capabilities.json mapping gpt-oss-120b to json_object,
     generate_json sends NO json_schema request at all (no wasted 400)."""
     json_schema_requests = 0
@@ -804,9 +810,11 @@ async def test_capability_table_prevents_json_schema_request(
         if rf.get("type") == "json_schema":
             json_schema_requests += 1
         return SimpleNamespace(
-            choices=[SimpleNamespace(message=SimpleNamespace(
-                content=json.dumps({"verdict": "True", "score": 0.9})
-            ))],
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content=json.dumps({"verdict": "True", "score": 0.9}))
+                )
+            ],
             usage=None,
         )
 
@@ -863,6 +871,7 @@ async def test_llm_metrics_counts_retried_429_and_repair_call(monkeypatch, fake_
             LLM_MAX_WAIT_SECONDS=5.0,
         ),
     )
+
     async def _noop_sleep(_s=0):
         return None
 
@@ -878,7 +887,11 @@ async def test_llm_metrics_counts_retried_429_and_repair_call(monkeypatch, fake_
             usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5, total_tokens=15),
         ),
         SimpleNamespace(
-            choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps({"verdict": "True", "score": 0.9})))],
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content=json.dumps({"verdict": "True", "score": 0.9}))
+                )
+            ],
             usage=SimpleNamespace(prompt_tokens=20, completion_tokens=10, total_tokens=30),
         ),
     ]
@@ -900,3 +913,109 @@ async def test_llm_metrics_counts_retried_429_and_repair_call(monkeypatch, fake_
     assert snap["tokens"] == 45
     llm_client.reset_llm_state()
 
+
+@pytest.mark.asyncio
+async def test_llm_daily_call_budget_exhausted_and_readyz(monkeypatch, fake_llm_factory):
+    """LLM_DAILY_CALL_BUDGET stops outbound calls with 503 llm_budget_exhausted and Retry-After."""
+    from fastapi.testclient import TestClient
+
+    from backend.routers import health as health_mod
+    from main import app as root_app
+
+    s = Settings(
+        _env_file=None,
+        LLM_API_KEY="gsk_testkey1234567890",
+        LLM_MODEL="openai/gpt-oss-120b",
+        LLM_FALLBACK_MODEL="openai/gpt-oss-20b",
+        LLM_DAILY_CALL_BUDGET=1,
+    )
+    monkeypatch.setattr(llm_client, "get_settings", lambda: s)
+    monkeypatch.setattr(health_mod, "get_settings", lambda: s)
+    llm_client.reset_llm_state()
+
+    fake = fake_llm_factory(["ok"])
+    out = await llm_client.generate_text("first", client=fake)
+    assert out == "ok"
+
+    client = TestClient(root_app)
+    r = client.get("/api/readyz")
+    assert r.status_code == 200
+    budget = r.json()["dependencies"]["llm_daily_budget"]
+    assert budget["used"] == 1
+    assert budget["limit"] == 1
+
+    with pytest.raises(llm_client.LLMBudgetExhausted) as exc_info:
+        await llm_client.generate_text("second", client=fake)
+    assert exc_info.value.status_code == 503
+    assert exc_info.value.error_code == "llm_budget_exhausted"
+    assert exc_info.value.retry_after is not None and exc_info.value.retry_after >= 1
+
+    llm_client.reset_llm_state()
+
+
+@pytest.mark.asyncio
+async def test_llm_long_retry_after_fails_fast_unless_allow_wait(monkeypatch, fake_llm_factory):
+    """User-facing calls fail fast on long Retry-After; allow_wait=True waits."""
+    import httpx
+    from openai import RateLimitError
+
+    s = Settings(
+        _env_file=None,
+        LLM_API_KEY="gsk_testkey1234567890",
+        LLM_MODEL="openai/gpt-oss-120b",
+        LLM_FALLBACK_MODEL="openai/gpt-oss-20b",
+        LLM_MAX_RETRIES=1,
+        LLM_MAX_WAIT_SECONDS=5.0,
+    )
+    monkeypatch.setattr(llm_client, "get_settings", lambda: s)
+    llm_client.reset_llm_state()
+
+    sleeps: list[float] = []
+
+    async def _fake_sleep(seconds: float):
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(asyncio, "sleep", _fake_sleep)
+
+    req = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
+    resp_429 = httpx.Response(429, headers={"retry-after": "60"}, request=req)
+
+    calls = 0
+
+    async def _always_429(**kwargs):
+        nonlocal calls
+        calls += 1
+        raise RateLimitError("daily limit", response=resp_429, body=None)
+
+    fake = fake_llm_factory([])
+    fake.chat.completions.create = _always_429
+
+    # User-facing (default allow_wait=False): fails fast without sleeping or fallback wait
+    with pytest.raises(llm_client.LLMRateLimited) as exc_info:
+        await llm_client.generate_text("hi", client=fake)
+    assert exc_info.value.status_code == 429
+    assert exc_info.value.retry_after == 60.0
+    assert sleeps == []
+    assert calls == 1
+
+    # allow_wait=True: sleeps instead of failing fast
+    llm_client.reset_llm_state()
+    seq = [
+        RateLimitError("daily limit", response=resp_429, body=None),
+        SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content="recovered"))],
+            usage=SimpleNamespace(prompt_tokens=1, completion_tokens=1, total_tokens=2),
+        ),
+    ]
+
+    async def _recover(**kwargs):
+        item = seq.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    fake.chat.completions.create = _recover
+    out = await llm_client.generate_text("hi", client=fake, allow_wait=True)
+    assert out == "recovered"
+    assert sleeps == [60.0]
+    llm_client.reset_llm_state()
