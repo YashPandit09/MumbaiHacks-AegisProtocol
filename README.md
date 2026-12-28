@@ -171,14 +171,16 @@ To initialize Supabase tables, run `backend/setup_aegis_db.sql` (see [SUPABASE_S
 
 ---
 
-## Verification & Evaluation
+## Development, Verification & Evaluation
 
 ```bash
 ruff check backend scripts tests
 python -m compileall -q backend scripts tests
-pytest -q                                 # hermetic tests (no live network / .env)
+pytest -q                                 # fast hermetic tests (excludes @pytest.mark.slow)
+pytest -m slow -q                         # slow audit tests (e.g. full offline verify_all guard check)
 python scripts/smoke_routes.py            # 4-config route & error-contract smoke tests
-python scripts/verify_all.py              # 7-section audit (add --live with real API keys)
+python scripts/verify_all.py --sections 1,2,3,4,6,7   # offline audit (CI runs this as its own step)
+python scripts/verify_all.py --live       # live E2E audit (requires real API keys)
 python scripts/eval_claims.py --tier-report   # 21-claim live evaluation harness
 ```
 

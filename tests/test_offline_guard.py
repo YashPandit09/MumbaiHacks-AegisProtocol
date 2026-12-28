@@ -8,6 +8,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from scripts import offline_guard
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -66,6 +68,7 @@ def test_offline_guard_allows_loopback(tmp_path):
     assert socket.getaddrinfo("127.0.0.1", 80)
 
 
+@pytest.mark.slow
 def test_verify_all_offline_sections_zero_outbound_connections():
     """Offline verify_all sections (1,3,4,6,7) record 0 outbound connection attempts."""
     # Section 2 is excluded here only to avoid recursive pytest invocation inside pytest.
