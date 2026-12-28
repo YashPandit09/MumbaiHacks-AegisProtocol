@@ -1466,10 +1466,10 @@ def test_e4_confidence_cap_less_than_2_tier12_agree():
     ]
     assert _apply_confidence_caps(0.99, 2, "True", ev_one_t1, False) <= 0.85
 
-    # 2 distinct tier-1/2 domains agree -> no extra cap (cap stays 0.97)
+    # 2 distinct tier-1/2 domains agree with high relevance incl. >=1 tier-1 -> cap stays 0.97
     ev_two_t1 = [
-        {"stance": "supporting", "tier": 1, "domain": "a.example"},
-        {"stance": "supporting", "tier": 2, "domain": "b.example"},
+        {"stance": "supporting", "tier": 1, "domain": "a.example", "relevance": "high"},
+        {"stance": "supporting", "tier": 2, "domain": "b.example", "relevance": "high"},
     ]
     assert _apply_confidence_caps(0.99, 2, "True", ev_two_t1, False) == 0.97
 
@@ -1478,17 +1478,17 @@ def test_e4_confidence_cap_verdict_false_contradicts():
     """E4: For verdict=False, only stance=refuting counts as agreement."""
     from backend.services.claim_pipeline import _apply_confidence_caps
 
-    # 2 tier-1 sources both refuting -> agree -> cap 0.97
+    # 2 tier-1/2 sources both refuting with high relevance -> agree -> cap 0.97
     ev_refuting = [
-        {"stance": "refuting", "tier": 1, "domain": "a.example"},
-        {"stance": "refuting", "tier": 2, "domain": "b.example"},
+        {"stance": "refuting", "tier": 1, "domain": "a.example", "relevance": "high"},
+        {"stance": "refuting", "tier": 2, "domain": "b.example", "relevance": "high"},
     ]
     assert _apply_confidence_caps(0.99, 2, "False", ev_refuting, False) == 0.97
 
     # 1 tier-1 refuting + 1 tier-1 supporting -> only 1 agrees -> cap 0.85
     ev_mixed = [
-        {"stance": "refuting", "tier": 1, "domain": "a.example"},
-        {"stance": "supporting", "tier": 1, "domain": "b.example"},
+        {"stance": "refuting", "tier": 1, "domain": "a.example", "relevance": "high"},
+        {"stance": "supporting", "tier": 1, "domain": "b.example", "relevance": "high"},
     ]
     assert _apply_confidence_caps(0.99, 2, "False", ev_mixed, False) <= 0.85
 
@@ -1497,12 +1497,51 @@ def test_e4_confidence_cap_verdict_misleading():
     """E4: For verdict=Misleading, either supporting or refuting counts."""
     from backend.services.claim_pipeline import _apply_confidence_caps
 
-    # 2 tier-1 sources, one supporting one refuting -> both agree -> cap 0.97
+    # 2 tier-1/2 sources, one supporting one refuting (high relevance) -> both agree -> cap 0.97
     ev_mixed = [
-        {"stance": "supporting", "tier": 1, "domain": "a.example"},
-        {"stance": "refuting", "tier": 2, "domain": "b.example"},
+        {"stance": "supporting", "tier": 1, "domain": "a.example", "relevance": "high"},
+        {"stance": "refuting", "tier": 2, "domain": "b.example", "relevance": "high"},
     ]
     assert _apply_confidence_caps(0.99, 2, "Misleading", ev_mixed, False) == 0.97
+
+
+def test_part3_calibrated_relevance_and_tier1_caps():
+    """Only relevance='high' counts toward agreeing vetted domains; 0.97 requires >=1 tier-1."""
+    from backend.services.claim_pipeline import _build_judge_system_prompt, trace_confidence_caps
+
+    sys_prompt = _build_judge_system_prompt("baseline")
+    assert "RELEVANCE RUBRIC" in sys_prompt
+    assert "directly addresses the exact same assertion" in sys_prompt
+    assert "related but different assertion" in sys_prompt
+
+    # Live Earth shape: 2 tier-2 medium + 2 tier-3 high -> 0 high-relevance vetted agree -> 0.60
+    earth_shape = [
+        {"domain": "leadstories.com", "tier": 2, "stance": "supporting", "relevance": "medium"},
+        {"domain": "usatoday.com", "tier": 2, "stance": "supporting", "relevance": "medium"},
+        {"domain": "consensus.app", "tier": 3, "stance": "supporting", "relevance": "high"},
+        {"domain": "astronimus.com", "tier": 3, "stance": "supporting", "relevance": "high"},
+    ]
+    t_earth = trace_confidence_caps(0.99, 4, "True", earth_shape, False)
+    assert t_earth["agreeing_high_tier12"] == 0
+    assert t_earth["final_confidence"] == 0.6
+
+    # 2 tier-2 high, no tier-1 -> cap 0.90
+    two_t2 = [
+        {"domain": "cbsnews.com", "tier": 2, "stance": "supporting", "relevance": "high"},
+        {"domain": "thehindu.com", "tier": 2, "stance": "supporting", "relevance": "high"},
+    ]
+    t_t2 = trace_confidence_caps(0.99, 2, "True", two_t2, False)
+    assert t_t2["final_confidence"] == 0.90
+    assert t_t2["has_agreeing_tier1"] is False
+
+    # 1 tier-1 high + 1 tier-2 high -> cap 0.97
+    t1_plus_t2 = [
+        {"domain": "who.int", "tier": 1, "stance": "supporting", "relevance": "high"},
+        {"domain": "cbsnews.com", "tier": 2, "stance": "supporting", "relevance": "high"},
+    ]
+    t_t1 = trace_confidence_caps(0.99, 2, "True", t1_plus_t2, False)
+    assert t_t1["final_confidence"] == 0.97
+    assert t_t1["has_agreeing_tier1"] is True
 
 
 # ---------------------------------------------------------------------------
@@ -1643,7 +1682,7 @@ async def test_h1_stance_sanity_downgrade_when_relevance_not_high(
     assert res["confidence"] <= 0.6, (
         f"Expected <= 0.6 after low-relevance drop, got {res['confidence']}"
     )
-    assert "no tier-1/tier-2 source agrees" in res["explanation"]
+    assert "no high-relevance tier-1/tier-2 source agrees" in res["explanation"]
 
 
 def test_h1_canonical_domain_normalizes_subdomains():
@@ -1894,7 +1933,9 @@ async def test_h1_cap_explanation_matches_reason(
 
     res = await claim_pipeline.verify_claim_grounded("Some claim")
     assert res["confidence"] == 0.85
-    assert "fewer than two distinct tier-1/tier-2 domains agree" in res["explanation"]
+    assert (
+        "fewer than two distinct high-relevance tier-1/tier-2 domains agree" in res["explanation"]
+    )
     assert "unvetted" not in res["explanation"].lower()
 
 

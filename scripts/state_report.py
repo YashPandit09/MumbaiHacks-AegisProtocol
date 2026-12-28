@@ -253,8 +253,8 @@ def source_tier_table() -> None:
 def demo_confidence() -> None:
     """f) Deterministic demo of evidence/confidence logic."""
     section("F) DEMO: CONFIDENCE LOGIC WITH FAKE SOURCES")
-    from backend.services.claim_pipeline import _apply_confidence_caps, _count_agreeing_domains
-    from backend.services.source_quality import classify_tier, distinct_domains_with_tiers
+    from backend.services.claim_pipeline import trace_confidence_caps
+    from backend.services.source_quality import classify_tier
 
     scenarios = [
         {
@@ -264,11 +264,13 @@ def demo_confidence() -> None:
                 {
                     "domain": "cbsnews.com",
                     "stance": "supporting",
+                    "relevance": "high",
                     "tier": classify_tier("cbsnews.com"),
                 },
                 {
                     "domain": "thehindu.com",
                     "stance": "supporting",
+                    "relevance": "high",
                     "tier": classify_tier("thehindu.com"),
                 },
             ],
@@ -277,20 +279,28 @@ def demo_confidence() -> None:
             "name": "Bleach (claim: Drinking bleach cures COVID-19)",
             "claim_verdict": "False",
             "evidence": [
-                {"domain": "who.int", "stance": "refuting", "tier": classify_tier("who.int")},
+                {
+                    "domain": "who.int",
+                    "stance": "refuting",
+                    "relevance": "high",
+                    "tier": classify_tier("who.int"),
+                },
                 {
                     "domain": "politifact.com",
                     "stance": "refuting",
+                    "relevance": "high",
                     "tier": classify_tier("politifact.com"),
                 },
                 {
                     "domain": "cbsnews.com",
                     "stance": "refuting",
+                    "relevance": "high",
                     "tier": classify_tier("cbsnews.com"),
                 },
                 {
                     "domain": "example.org",
                     "stance": "neutral",
+                    "relevance": "medium",
                     "tier": classify_tier("example.org"),
                 },
             ],
@@ -302,11 +312,13 @@ def demo_confidence() -> None:
                 {
                     "domain": "cnbctv18.com",
                     "stance": "refuting",
+                    "relevance": "high",
                     "tier": classify_tier("cnbctv18.com"),
                 },
                 {
                     "domain": "livemint.com",
                     "stance": "refuting",
+                    "relevance": "high",
                     "tier": classify_tier("livemint.com"),
                 },
             ],
@@ -316,33 +328,21 @@ def demo_confidence() -> None:
     for scenario in scenarios:
         evidence = scenario["evidence"]
         verdict = scenario["claim_verdict"]
-        retrieved_count = len(evidence)
-        domain_tiers = distinct_domains_with_tiers(evidence)
-        distinct_count = len(domain_tiers)
-        has_tier12 = any(t in (1, 2) for t in domain_tiers.values())
-        agreeing = _count_agreeing_domains(domain_tiers, evidence, verdict)
-
-        reasons: list[str] = []
-        if retrieved_count < 2:
-            reasons.append("retrieved_count < 2 -> cap 0.50")
-        if (distinct_count >= 1 and not has_tier12) or distinct_count == 1:
-            reasons.append("single domain or tier-3 only -> cap 0.75")
-        if agreeing == 0:
-            reasons.append("0 agreeing tier-1/2 domains -> cap 0.60")
-        elif agreeing < 2:
-            reasons.append("only 1 agreeing tier-1/2 domain -> cap 0.85")
-        if not reasons:
-            reasons.append(">=2 distinct agreeing tier-1/2 domains -> max cap 0.97")
-
-        cap = _apply_confidence_caps(0.99, retrieved_count, verdict, evidence, False)
+        trace = trace_confidence_caps(0.99, len(evidence), verdict, evidence, False)
         print(f"\n{scenario['name']}:")
         print(f"  Verdict: {verdict}")
-        print(f"  Raw confidence: 0.99 -> Final: {cap}")
+        print(f"  Raw confidence: 0.99 -> Final: {trace['final_confidence']}")
         for ev in evidence:
-            print(f"  Evidence: domain={ev['domain']}, stance={ev['stance']}, tier={ev['tier']}")
+            print(
+                f"  Evidence: domain={ev['domain']}, stance={ev['stance']}, "
+                f"relevance={ev['relevance']}, tier={ev['tier']}"
+            )
         print(
-            f"  Cap trace: retrieved={retrieved_count}, distinct_domains={domain_tiers}, "
-            f"has_tier12={has_tier12}, agreeing_tier12={agreeing} -> {'; '.join(reasons)}"
+            f"  Cap trace: retrieved={trace['retrieved_count']}, "
+            f"distinct_domains={trace['domain_tiers']}, has_tier12={trace['has_tier12']}, "
+            f"agreeing_high_tier12={trace['agreeing_high_tier12']}, "
+            f"has_agreeing_tier1={trace['has_agreeing_tier1']} -> "
+            f"{'; '.join(trace['reasons'])}"
         )
 
 

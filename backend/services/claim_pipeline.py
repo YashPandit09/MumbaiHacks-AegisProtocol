@@ -153,6 +153,12 @@ def _build_judge_system_prompt(variant: str = "baseline") -> str:
         'context of something real (e.g. a label that says "5 milligrams" described '
         'as "5 grams" is Misleading, not False - a 1000x unit error).\n'
         "- Unverified: insufficient or conflicting reliable evidence.\n\n"
+        "RELEVANCE RUBRIC:\n"
+        "- Set relevance to 'high' ONLY if the source directly addresses the exact same "
+        "assertion as stated in the claim.\n"
+        "- A source about a related but different assertion (e.g. a broader topic, a "
+        "separate hoax, or incidental background photos/mentions) MUST be rated "
+        "relevance 'medium' or 'low' with bearing 'context'.\n\n"
         "FEW-SHOT EXAMPLES (marked as examples, not data):\n"
         'EXAMPLE 1: Claim: "The label says take 5 grams of the medicine." Sources: '
         'the pharmacy label instructs "take 5 milligrams per dose." -> verdict: '
@@ -212,11 +218,12 @@ def _build_judge_prompt(
         '- Cite only valid source_id integers from the <source id="N"> blocks above.\n'
         "- For each cited source, set stance to 'supporting', 'refuting', or 'neutral' "
         "and provide a concise factual summary based on that source.\n"
-        "- Set relevance to 'high'/'medium'/'low' based on how directly the source "
-        "addresses the claim as stated.\n"
+        "- Set relevance to 'high' ONLY if the source directly addresses the same "
+        "assertion as stated in the claim; use 'medium' or 'low' for related-but-different "
+        "claims.\n"
         "- Set bearing to 'supports' only if the source directly supports the claim "
         "as stated, 'contradicts' if it directly refutes or contradicts the claim "
-        "as stated, or 'context' for tangential/background sources.\n"
+        "as stated, or 'context' for tangential/background/related-but-different sources.\n"
         "- Summaries must be paraphrases tied to the claim; no verbatim quotes over 15 words.\n"
     )
 
@@ -277,14 +284,21 @@ def _count_agreeing_domains(
     domain_tiers: Dict[str, int],
     validated_evidence: List[Dict[str, Any]],
     verdict: str,
-) -> int:
-    """Count distinct tier-1/tier-2 domains with stance consistent with verdict."""
+) -> tuple[int, bool]:
+    """Count distinct tier-1/tier-2 domains with high-relevance agreeing evidence.
+
+    Returns (agreeing_tier12_count, has_agreeing_tier1).
+    Only evidence items with ``relevance == "high"`` count toward agreement.
+    """
     agreeing = 0
+    has_tier1_agreeing = False
     for domain, tier in domain_tiers.items():
         if tier not in (1, 2):
             continue
         for ev in validated_evidence:
             if canonical_domain(ev.get("domain", "")) != domain:
+                continue
+            if ev.get("relevance") != "high":
                 continue
             stance = ev.get("stance", "neutral")
             if (
@@ -293,8 +307,82 @@ def _count_agreeing_domains(
                 or (verdict == "Misleading" and stance in ("supporting", "refuting"))
             ):
                 agreeing += 1
+                if tier == 1:
+                    has_tier1_agreeing = True
                 break
-    return agreeing
+    return agreeing, has_tier1_agreeing
+
+
+def trace_confidence_caps(
+    confidence: float,
+    retrieved_count: int,
+    verdict: str,
+    validated_evidence: List[Dict[str, Any]],
+    demo_mode: bool,
+) -> Dict[str, Any]:
+    """Apply calibrated confidence caps and return a structured trace of the rules triggered."""
+    if demo_mode:
+        final = min(confidence, 0.97)
+        return {
+            "raw_confidence": confidence,
+            "final_confidence": final,
+            "cap": 0.97,
+            "retrieved_count": retrieved_count,
+            "domain_tiers": {},
+            "has_tier12": False,
+            "agreeing_high_tier12": 0,
+            "has_agreeing_tier1": False,
+            "reasons": ["demo_mode -> max cap 0.97"],
+        }
+
+    # Base cap by source count
+    reasons: List[str] = []
+    if retrieved_count < 2:
+        cap = 0.5
+        reasons.append("retrieved_count < 2 -> cap 0.50")
+    else:
+        cap = 0.97
+
+    # Group validated evidence by canonical domain, keeping best tier per domain
+    domain_tiers = distinct_domains_with_tiers(validated_evidence)
+    distinct_domain_count = len(domain_tiers)
+    agreeing_domains, has_agreeing_tier1 = _count_agreeing_domains(
+        domain_tiers, validated_evidence, verdict
+    )
+
+    # Only tier-3 sources or one distinct domain -> cap at 0.75
+    has_tier12 = any(t in (1, 2) for t in domain_tiers.values())
+    if (distinct_domain_count >= 1 and not has_tier12) or distinct_domain_count == 1:
+        cap = min(cap, 0.75)
+        reasons.append("single distinct domain or tier-3 only -> cap 0.75")
+
+    # Agreement caps (relevance == "high" only)
+    if agreeing_domains == 0:
+        cap = min(cap, 0.6)
+        reasons.append("0 high-relevance agreeing tier-1/2 domains -> cap 0.60")
+    elif agreeing_domains < 2:
+        cap = min(cap, 0.85)
+        reasons.append("only 1 high-relevance agreeing tier-1/2 domain -> cap 0.85")
+    elif not has_agreeing_tier1:
+        cap = min(cap, 0.90)
+        reasons.append(">=2 high-relevance agreeing tier-2 domains, no agreeing tier-1 -> cap 0.90")
+    else:
+        reasons.append(
+            ">=2 high-relevance agreeing vetted domains incl. >=1 tier-1 -> max cap 0.97"
+        )
+
+    final = min(confidence, cap)
+    return {
+        "raw_confidence": confidence,
+        "final_confidence": final,
+        "cap": cap,
+        "retrieved_count": retrieved_count,
+        "domain_tiers": domain_tiers,
+        "has_tier12": has_tier12,
+        "agreeing_high_tier12": agreeing_domains,
+        "has_agreeing_tier1": has_agreeing_tier1,
+        "reasons": reasons,
+    }
 
 
 def _apply_confidence_caps(
@@ -304,47 +392,10 @@ def _apply_confidence_caps(
     validated_evidence: List[Dict[str, Any]],
     demo_mode: bool,
 ) -> float:
-    """Apply confidence caps per A5 and A4 (H1).
-
-    Caps are computed on *distinct canonical domains*, not raw evidence items.
-    Multiple URLs from the same domain (e.g. cnbctv18.com and cnbctv18.com/amp)
-    count as a single domain.
-
-    Base caps:
-      - 0.5 if < 2 sources
-      - 0.75 if only 1 distinct domain or only tier-3 sources
-      - 0.85 unless at least TWO distinct tier-1/tier-2 domains have a
-        stance consistent with the verdict (supports for True, contradicts
-        for False, either for Misleading)
-      - 0.97 otherwise
-    Never 0.99.
-
-    Additional A4 caps:
-      - 0.6 if zero vetted (tier 1 or 2) sources agree with the verdict
-    """
-    if demo_mode:
-        return min(confidence, 0.97)
-
-    # Base cap by source count
-    cap = 0.5 if retrieved_count < 2 else 0.97
-
-    # Group validated evidence by canonical domain, keeping best tier per domain
-    domain_tiers = distinct_domains_with_tiers(validated_evidence)
-    distinct_domain_count = len(domain_tiers)
-    agreeing_domains = _count_agreeing_domains(domain_tiers, validated_evidence, verdict)
-
-    # Only tier-3 sources or one distinct domain -> cap at 0.75
-    has_tier12 = any(t in (1, 2) for t in domain_tiers.values())
-    if (distinct_domain_count >= 1 and not has_tier12) or distinct_domain_count == 1:
-        cap = min(cap, 0.75)
-
-    # Cap at 0.6 if zero vetted sources agree, 0.85 unless >= 2 agree
-    if agreeing_domains == 0:
-        cap = min(cap, 0.6)
-    elif agreeing_domains < 2:
-        cap = min(cap, 0.85)
-
-    return min(confidence, cap)
+    """Apply calibrated confidence estimate caps based on evidence quality."""
+    return trace_confidence_caps(
+        confidence, retrieved_count, verdict, validated_evidence, demo_mode
+    )["final_confidence"]
 
 
 # ---------------------------------------------------------------------------
@@ -535,13 +586,17 @@ async def verify_claim_grounded(claim_text: str) -> Dict[str, Any]:
     # agreement, explain accurately why.
     if len(retrieved) >= 2 and raw_confidence > confidence and not settings.DEMO_MODE:
         domain_tiers = distinct_domains_with_tiers(validated_evidence)
-        agreeing_count = _count_agreeing_domains(domain_tiers, validated_evidence, verdict)
+        agreeing_count, has_tier1_agreeing = _count_agreeing_domains(
+            domain_tiers, validated_evidence, verdict
+        )
         if agreeing_count == 0:
-            reason = "no tier-1/tier-2 source agrees with the verdict"
+            reason = "no high-relevance tier-1/tier-2 source agrees with the verdict"
         elif len(domain_tiers) == 1:
             reason = "only one distinct source domain supports the evidence"
         elif agreeing_count < 2:
-            reason = "fewer than two distinct tier-1/tier-2 domains agree"
+            reason = "fewer than two distinct high-relevance tier-1/tier-2 domains agree"
+        elif not has_tier1_agreeing:
+            reason = "no high-relevance tier-1 domain agrees (capped at 0.90)"
         else:
             reason = "maximum confidence cap applied"
         explanation = (
