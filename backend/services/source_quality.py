@@ -45,15 +45,37 @@ _CANONICAL_SUBDOMAINS = ("www.", "m.", "amp.", "mobile.")
 # Multi-part public suffixes (registrable domain = label + suffix).
 # Handled explicitly so we don't need a runtime public-suffix list download.
 _PUBLIC_SUFFIXES = (
-    "co.in", "org.in", "co.uk", "com.au", "co.nz", "org.uk", "ac.in",
-    "gov.in", "nic.in", "edu.in", "co.za", "org.za", "net.in",
+    "co.in",
+    "org.in",
+    "co.uk",
+    "com.au",
+    "co.nz",
+    "org.uk",
+    "ac.in",
+    "gov.in",
+    "nic.in",
+    "edu.in",
+    "co.za",
+    "org.za",
+    "net.in",
 )
 
 # Query params that are tracking / noise and should be stripped for URL canonicalization.
-_TRACKING_QUERY_PARAMS = frozenset({
-    "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content",
-    "fbclid", "gclid", "ref", "amp", "utm_id", "utm_sid",
-})
+_TRACKING_QUERY_PARAMS = frozenset(
+    {
+        "utm_source",
+        "utm_medium",
+        "utm_campaign",
+        "utm_term",
+        "utm_content",
+        "fbclid",
+        "gclid",
+        "ref",
+        "amp",
+        "utm_id",
+        "utm_sid",
+    }
+)
 
 
 def canonical_domain(domain: str) -> str:
@@ -78,7 +100,7 @@ def canonical_domain(domain: str) -> str:
         changed = False
         for sub in _CANONICAL_SUBDOMAINS:
             if d.startswith(sub):
-                d = d[len(sub):]
+                d = d[len(sub) :]
                 changed = True
                 break
     return d
@@ -218,15 +240,21 @@ def distinct_domains_with_tiers(items: List[Dict[str, Any]]) -> dict[str, int]:
     return out
 
 
-
 def _load_source_quality_data() -> dict[str, Any]:
     """Load source quality data from JSON file, falling back to built-in defaults."""
     defaults = {
         "tier1_domains": [
-            "who.int", "un.org", "rbi.org.in",
-            "politifact.com", "snopes.com", "factcheck.org",
-            "boomlive.in", "altnews.in", "factly.in",
-            "reuters.com", "apnews.com",
+            "who.int",
+            "un.org",
+            "rbi.org.in",
+            "politifact.com",
+            "snopes.com",
+            "factcheck.org",
+            "boomlive.in",
+            "altnews.in",
+            "factly.in",
+            "reuters.com",
+            "apnews.com",
         ],
         "tier1_tlds": [".gov", ".gov.in", ".nic.in", ".edu", ".ac."],
     }
@@ -274,7 +302,12 @@ def _matches_tier1_tld(domain: str) -> bool:
     for tld in _TIER1_TLDS:
         if tld == ".ac.":
             parts = domain.split(".")
-            if len(parts) >= 3 and parts[-2] == "ac" and len(parts[-1]) == 2 and parts[-1].isalpha():
+            if (
+                len(parts) >= 3
+                and parts[-2] == "ac"
+                and len(parts[-1]) == 2
+                and parts[-1].isalpha()
+            ):
                 return True
         elif domain.endswith(tld):
             return True
@@ -321,8 +354,19 @@ def classify_tier(domain: str, denylisted: bool = False) -> int:
 
 def _looks_like_news(domain: str) -> bool:
     """Heuristic: domain looks like a news organization."""
-    news_indicators = ("news", "times", "post", "herald", "tribune", "gazette",
-                       "chronicle", "express", "independent", "telegraph", "journal")
+    news_indicators = (
+        "news",
+        "times",
+        "post",
+        "herald",
+        "tribune",
+        "gazette",
+        "chronicle",
+        "express",
+        "independent",
+        "telegraph",
+        "journal",
+    )
     domain_lower = domain.lower()
     return any(ind in domain_lower for ind in news_indicators)
 

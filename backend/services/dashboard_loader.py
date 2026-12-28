@@ -56,7 +56,9 @@ def _load_sample() -> List[Dict[str, str]]:
                 verdict = label_map.get(raw_label)
                 if verdict is None:
                     continue
-                items.append({"claim": _fix_mojibake(obj.get("claim", "")).strip(), "label": verdict})
+                items.append(
+                    {"claim": _fix_mojibake(obj.get("claim", "")).strip(), "label": verdict}
+                )
             except json.JSONDecodeError as exc:
                 logger.warning(f"[DashboardLoader] Skipping malformed line: {exc}")
     return items
@@ -76,7 +78,9 @@ def load_random_dashboard_claims(n: int = 15) -> List[Dict[str, str]]:
     return data[:]
 
 
-def get_dashboard_claims_cached(n: int = 15, ttl_seconds: int = CACHE_TTL_SECONDS) -> List[Dict[str, str]]:
+def get_dashboard_claims_cached(
+    n: int = 15, ttl_seconds: int = CACHE_TTL_SECONDS
+) -> List[Dict[str, str]]:
     """Return a random sample of dashboard claims.
 
     Results are cached for ``ttl_seconds`` seconds to avoid repeated file reads.
@@ -99,6 +103,8 @@ def get_dashboard_claims_cached(n: int = 15, ttl_seconds: int = CACHE_TTL_SECOND
     return data
 
 
-def get_dashboard_claims_rotating(n: int = 15, ttl_seconds: int = CACHE_TTL_SECONDS) -> List[Dict[str, str]]:
+def get_dashboard_claims_rotating(
+    n: int = 15, ttl_seconds: int = CACHE_TTL_SECONDS
+) -> List[Dict[str, str]]:
     """Return a random sample of claims (alias for get_dashboard_claims_cached)."""
     return get_dashboard_claims_cached(n=n, ttl_seconds=ttl_seconds)

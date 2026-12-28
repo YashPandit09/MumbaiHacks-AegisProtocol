@@ -25,6 +25,7 @@ logger = logging.getLogger(__name__)
 # Pydantic schemas
 # ---------------------------------------------------------------------------
 
+
 class SentimentItemSchema(BaseModel):
     sentiment_score: int = Field(ge=-100, le=100)
     is_threat: bool
@@ -142,7 +143,9 @@ async def analyze_security_risk_async(
 
     mentions_text = []
     for i, mention in enumerate(mentions):
-        content = mention.get("content", "") or mention.get("snippet", "") or mention.get("title", "")
+        content = (
+            mention.get("content", "") or mention.get("snippet", "") or mention.get("title", "")
+        )
         source = mention.get("source", "Unknown")
         wrapped_content = wrap_untrusted("content", content, max_chars=200)
         mentions_text.append(f"{i + 1}. [{source}] {wrapped_content}")

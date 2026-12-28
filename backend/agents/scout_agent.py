@@ -94,9 +94,7 @@ async def _get_company_name_cached(ticker: str) -> Optional[str]:
         return stem
 
     try:
-        name = await asyncio.wait_for(
-            asyncio.to_thread(_lookup), timeout=5.0
-        )
+        name = await asyncio.wait_for(asyncio.to_thread(_lookup), timeout=5.0)
     except asyncio.TimeoutError:
         name = ticker.split(".")[0]
     except Exception:
@@ -325,16 +323,12 @@ class ScoutAgent:
                     "timestamp": datetime.now(timezone.utc).isoformat(),
                     "stats": {
                         "z_score": volatility.get("z_score", 0.0),
-                        "volatility_status": volatility.get(
-                            "volatility_status", "SIGMA_EVENT"
-                        ),
+                        "volatility_status": volatility.get("volatility_status", "SIGMA_EVENT"),
                         "mean": volatility.get("mean", 0.0),
                         "std_dev": volatility.get("std_dev", 0.0),
                     },
                     "prediction": {
-                        "projected_price_1hr": prediction.get(
-                            "projected_price_1hr", 0.0
-                        ),
+                        "projected_price_1hr": prediction.get("projected_price_1hr", 0.0),
                         "projected_loss": prediction.get("projected_loss", 0.0),
                         "trend": prediction.get("trend", "DOWNWARD"),
                     },
@@ -367,16 +361,12 @@ class ScoutAgent:
                 "timestamp": datetime.now(timezone.utc).isoformat(),
                 "stats": {
                     "z_score": volatility_analysis.get("z_score", 0.0),
-                    "volatility_status": volatility_analysis.get(
-                        "volatility_status", "UNKNOWN"
-                    ),
+                    "volatility_status": volatility_analysis.get("volatility_status", "UNKNOWN"),
                     "mean": volatility_analysis.get("mean", 0.0),
                     "std_dev": volatility_analysis.get("std_dev", 0.0),
                 },
                 "prediction": {
-                    "projected_price_1hr": prediction.get(
-                        "projected_price_1hr", 0.0
-                    ),
+                    "projected_price_1hr": prediction.get("projected_price_1hr", 0.0),
                     "projected_loss": prediction.get("projected_loss", 0.0),
                     "trend": prediction.get("trend", "UNKNOWN"),
                 },
@@ -406,7 +396,9 @@ class ScoutAgent:
             raise
         except Exception as e:
             logger.error(f"Error processing Scout task: {str(e)}")
-            raise MarketDataUnavailable(f"Scout processing failed for {task.get('ticker', 'UNKNOWN')}: {e}")
+            raise MarketDataUnavailable(
+                f"Scout processing failed for {task.get('ticker', 'UNKNOWN')}: {e}"
+            )
 
     async def check_stock_impact(self, ticker: str) -> Dict:
         """Check if a stock is crashing (drop >= 2% or Z-score <= -2)."""

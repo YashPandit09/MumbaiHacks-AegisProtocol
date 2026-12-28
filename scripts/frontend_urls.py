@@ -56,9 +56,7 @@ def extract_fetch_calls(text: str) -> list[dict[str, Any]]:
             continue
         call_text = text[start : i - 1]
 
-        url_match = re.match(
-            r"\s*(?:`([^`]*)`|" + r'"([^"]*)"' + r"|'([^']*)')", call_text
-        )
+        url_match = re.match(r"\s*(?:`([^`]*)`|" + r'"([^"]*)"' + r"|'([^']*)')", call_text)
         if not url_match:
             continue
         url_template = url_match.group(1) or url_match.group(2) or url_match.group(3)
@@ -74,26 +72,18 @@ def extract_fetch_calls(text: str) -> list[dict[str, Any]]:
             m_method = re.search(r"method\s*:\s*['\"]([^'\"]+)['\"]", opts)
             if m_method:
                 method = m_method.group(1).upper()
-            m_body = re.search(
-                r'JSON\.stringify\(\s*\{([^}]*(?:\{[^}]*\}[^}]*)*)\}', opts
-            )
+            m_body = re.search(r"JSON\.stringify\(\s*\{([^}]*(?:\{[^}]*\}[^}]*)*)\}", opts)
             if m_body:
-                body_keys = re.findall(
-                    r"['\"]([^'\"]+)['\"]\s*:", m_body.group(1)
-                )
+                body_keys = re.findall(r"['\"]([^'\"]+)['\"]\s*:", m_body.group(1))
 
-        calls.append(
-            {"method": method, "url": url, "body_keys": body_keys}
-        )
+        calls.append({"method": method, "url": url, "body_keys": body_keys})
     return calls
 
 
 def collect_frontend_fetch_calls() -> list[dict[str, Any]]:
     """Scan frontend files and return fetch call dicts with file/line info."""
     calls: list[dict[str, Any]] = []
-    for f in sorted(FRONTEND_DIR.rglob("*.html")) + sorted(
-        FRONTEND_DIR.rglob("*.js")
-    ):
+    for f in sorted(FRONTEND_DIR.rglob("*.html")) + sorted(FRONTEND_DIR.rglob("*.js")):
         text = f.read_text(errors="ignore")
         for i, line in enumerate(text.splitlines(), start=1):
             if "fetch(" not in line:
@@ -104,9 +94,7 @@ def collect_frontend_fetch_calls() -> list[dict[str, Any]]:
             while j < len(lines):
                 call_lines.append(lines[j])
                 combined = "\n".join(call_lines)
-                if combined.count("(") >= combined.count(")") and combined.count(
-                    ")"
-                ) > 0:
+                if combined.count("(") >= combined.count(")") and combined.count(")") > 0:
                     break
                 j += 1
             combined = "\n".join(call_lines)

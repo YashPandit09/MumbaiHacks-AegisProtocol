@@ -53,9 +53,7 @@ class ClaimIngestionAgent:
         )
 
         # Step 2: Compute claim hash
-        logger.info(
-            "[ClaimIngestionAgent] Computed claim hash: %s", claim_hash
-        )
+        logger.info("[ClaimIngestionAgent] Computed claim hash: %s", claim_hash)
 
         # Step 3: Build response JSON
         response = {

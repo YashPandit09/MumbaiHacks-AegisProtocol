@@ -191,6 +191,7 @@ def test_synthetic_prices_crash():
 
 def test_fetch_stock_data_mocked(monkeypatch):
     """fetch_stock_data returns the cached fetch result."""
+
     async def run():
         with patch(
             "backend.agents.scout_agent._fetch_stock_data_sync",

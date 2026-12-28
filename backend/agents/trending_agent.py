@@ -91,9 +91,10 @@ class TrendingAgent:
             logger.info(f"Apify run started - ID: {run_id}, Status: {status}")
 
             # Quota / limit exceeded check (never log raw exception text)
-            if status == "FAILED" and status_message and any(
-                token in status_message.lower()
-                for token in ("quota", "limit", "monthly")
+            if (
+                status == "FAILED"
+                and status_message
+                and any(token in status_message.lower() for token in ("quota", "limit", "monthly"))
             ):
                 logger.error(f"Apify quota exceeded: {status_message}")
                 return [], "failed: apify_quota_exceeded"
@@ -112,9 +113,7 @@ class TrendingAgent:
                     return [], "failed: apify_run_error"
 
             if status != "SUCCEEDED":
-                logger.error(
-                    f"Apify run failed with status: {status} {status_message}"
-                )
+                logger.error(f"Apify run failed with status: {status} {status_message}")
                 return [], "failed: apify_run_error"
 
             dataset_id = run.default_dataset_id
@@ -132,13 +131,15 @@ class TrendingAgent:
             posts: List[Dict[str, Any]] = []
             for item in items:
                 try:
-                    posts.append({
-                        "caption": str(item.get("caption", "")) if item.get("caption") else "",
-                        "url": str(item.get("url", "")) if item.get("url") else "",
-                        "likes": int(item.get("likesCount", 0)),
-                        "comments": int(item.get("commentsCount", 0)),
-                        "taken_at": str(item.get("takenAt", "")),
-                    })
+                    posts.append(
+                        {
+                            "caption": str(item.get("caption", "")) if item.get("caption") else "",
+                            "url": str(item.get("url", "")) if item.get("url") else "",
+                            "likes": int(item.get("likesCount", 0)),
+                            "comments": int(item.get("commentsCount", 0)),
+                            "taken_at": str(item.get("takenAt", "")),
+                        }
+                    )
                 except (ValueError, TypeError) as item_error:
                     logger.warning(f"Error processing Instagram post: {item_error}")
                     continue
@@ -165,8 +166,7 @@ class TrendingAgent:
             return []
 
         feed_url = (
-            "https://news.google.com/rss/search?"
-            f"q={quote_plus(keyword)}&hl=en-IN&gl=IN&ceid=IN:en"
+            f"https://news.google.com/rss/search?q={quote_plus(keyword)}&hl=en-IN&gl=IN&ceid=IN:en"
         )
         try:
             parsed = feedparser.parse(feed_url)
@@ -194,7 +194,7 @@ class TrendingAgent:
         """Scrape Box Office collections from Sacnilk."""
         if not movie_name:
             return {}
-            
+
         try:
             # 1. Search for the movie on Sacnilk
             # Note: Direct Google scraping is brittle. In production, use a Search API.
@@ -207,11 +207,11 @@ class TrendingAgent:
             # Let's try to hit a likely URL pattern for Sacnilk
             # url = f"https://www.sacnilk.com/quicknews/{slug}"   # guess; not yet wired
             # This is a guess. Sacnilk URLs are tricky.
-            
+
             # For reliability in this demo without a paid Search API:
             # We will return a "Pending" status or mock if we can't reach it.
             # But let's try a generic request.
-            
+
             if get_settings().DEMO_MODE:
                 return {
                     "source": "Sacnilk",
@@ -221,14 +221,12 @@ class TrendingAgent:
                     "demo": True,
                 }
             return {}
-            
+
         except Exception as e:
             logger.error(f"Box Office scrape failed: {e}")
             return {}
 
-    def fetch_fan_wars(
-        self, hashtag: str
-    ) -> tuple[List[Dict[str, Any]], str]:
+    def fetch_fan_wars(self, hashtag: str) -> tuple[List[Dict[str, Any]], str]:
         """Scrape Twitter/X for fan war hashtags via Apify.
 
         Returns (tweets, status) where status is one of "ok",
@@ -257,17 +255,16 @@ class TrendingAgent:
 
             status = run.status
             status_message = run.status_message or ""
-            if status == "FAILED" and status_message and any(
-                token in status_message.lower()
-                for token in ("quota", "limit", "monthly")
+            if (
+                status == "FAILED"
+                and status_message
+                and any(token in status_message.lower() for token in ("quota", "limit", "monthly"))
             ):
                 logger.error(f"Apify quota exceeded: {status_message}")
                 return [], "failed: apify_quota_exceeded"
 
             if status != "SUCCEEDED":
-                logger.error(
-                    f"Apify run failed with status: {status} {status_message}"
-                )
+                logger.error(f"Apify run failed with status: {status} {status_message}")
                 return [], "failed: apify_run_error"
 
             dataset_id = run.default_dataset_id
@@ -282,13 +279,15 @@ class TrendingAgent:
 
             tweets: List[Dict[str, Any]] = []
             for item in items:
-                tweets.append({
-                    "text": item.get("text"),
-                    "author": item.get("author", {}).get("userName"),
-                    "retweets": item.get("retweetCount"),
-                    "likes": item.get("likeCount"),
-                    "url": item.get("url"),
-                })
+                tweets.append(
+                    {
+                        "text": item.get("text"),
+                        "author": item.get("author", {}).get("userName"),
+                        "retweets": item.get("retweetCount"),
+                        "likes": item.get("likeCount"),
+                        "url": item.get("url"),
+                    }
+                )
             return tweets, "ok"
 
         except Exception as e:
@@ -320,9 +319,7 @@ class TrendingAgent:
             source_status["instagram"] = "skipped: not configured"
         else:
             try:
-                paparazzi_items, ps = await asyncio.to_thread(
-                    self.fetch_paparazzi, instagram_url
-                )
+                paparazzi_items, ps = await asyncio.to_thread(self.fetch_paparazzi, instagram_url)
                 source_status["instagram"] = ps
             except Exception as exc:  # noqa: BLE001
                 source_status["instagram"] = f"failed: {type(exc).__name__}"
@@ -331,9 +328,7 @@ class TrendingAgent:
         # news (web via Google News RSS)
         try:
             news_items = await asyncio.to_thread(self.fetch_news, asset_name)
-            source_status["web"] = (
-                "ok" if news_items else "failed: no items returned"
-            )
+            source_status["web"] = "ok" if news_items else "failed: no items returned"
         except Exception as exc:  # noqa: BLE001
             source_status["web"] = f"failed: {type(exc).__name__}"
             news_items = []
@@ -344,9 +339,7 @@ class TrendingAgent:
         else:
             try:
                 box_office_data = self.fetch_box_office(asset_name)
-                source_status["box_office"] = (
-                    "ok" if box_office_data else "failed: no data"
-                )
+                source_status["box_office"] = "ok" if box_office_data else "failed: no data"
             except Exception as exc:  # noqa: BLE001
                 source_status["box_office"] = f"failed: {type(exc).__name__}"
                 box_office_data = {}
@@ -358,9 +351,7 @@ class TrendingAgent:
             source_status["twitter"] = "skipped: not configured"
         else:
             try:
-                fan_war_tweets, fs = await asyncio.to_thread(
-                    self.fetch_fan_wars, hashtag
-                )
+                fan_war_tweets, fs = await asyncio.to_thread(self.fetch_fan_wars, hashtag)
                 source_status["twitter"] = fs
             except Exception as exc:  # noqa: BLE001
                 source_status["twitter"] = f"failed: {type(exc).__name__}"
@@ -444,4 +435,3 @@ class TrendingAgent:
     def process_task(self, task: Dict[str, Any]) -> Dict[str, Any]:
         """Synchronous Coordinator handoff wrapper."""
         return asyncio.run(self.process_task_async(task))
-

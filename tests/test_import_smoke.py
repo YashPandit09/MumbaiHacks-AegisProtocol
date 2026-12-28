@@ -66,6 +66,4 @@ def test_ruff_clean():
         capture_output=True,
         text=True,
     )
-    assert result.returncode == 0, (
-        "ruff check failed:\n" + result.stdout + result.stderr
-    )
+    assert result.returncode == 0, "ruff check failed:\n" + result.stdout + result.stderr

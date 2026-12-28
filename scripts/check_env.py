@@ -52,26 +52,33 @@ def print_table(settings) -> int:
         )
     elif llm_raw is not None:
         rows.append(
-            ("LLM_API_KEY", "placeholder", "—", "LLM value is a template placeholder — treated as unconfigured")
+            (
+                "LLM_API_KEY",
+                "placeholder",
+                "—",
+                "LLM value is a template placeholder — treated as unconfigured",
+            )
         )
     else:
         status = "missing" if not settings.DEMO_MODE else "missing (demo mode ok)"
-        rows.append(
-            ("LLM_API_KEY", status, "—", "LLM (required unless DEMO_MODE)")
-        )
+        rows.append(("LLM_API_KEY", status, "—", "LLM (required unless DEMO_MODE)"))
 
     # LLM model & settings
     rows.append(("LLM_MODEL", "set", settings.LLM_MODEL, "LLM primary model"))
     rows.append(("LLM_FALLBACK_MODEL", "set", settings.LLM_FALLBACK_MODEL, "LLM fallback model"))
     rows.append(("LLM_JSON_MODE", "set", settings.LLM_JSON_MODE, "Structured output mode"))
     rows.append(("LLM_REASONING_EFFORT", "set", settings.LLM_REASONING_EFFORT, "Reasoning effort"))
-    rows.append(("LLM_TIMEOUT_SECONDS", "set", str(settings.LLM_TIMEOUT_SECONDS), "LLM request timeout"))
+    rows.append(
+        ("LLM_TIMEOUT_SECONDS", "set", str(settings.LLM_TIMEOUT_SECONDS), "LLM request timeout")
+    )
     rows.append(("LLM_MAX_RETRIES", "set", str(settings.LLM_MAX_RETRIES), "LLM max retries"))
     rows.append(("MAX_CLAIM_CHARS", "set", str(settings.MAX_CLAIM_CHARS), "Max claim length"))
 
     # Search provider
     rows.append(("SEARCH_PROVIDER", "set", settings.effective_search_provider, "Search provider"))
-    rows.append(("SEARCH_MAX_RESULTS", "set", str(settings.SEARCH_MAX_RESULTS), "Max search results"))
+    rows.append(
+        ("SEARCH_MAX_RESULTS", "set", str(settings.SEARCH_MAX_RESULTS), "Max search results")
+    )
 
     # Tavily (optional)
     tavily_raw = settings.TAVILY_API_KEY.get_secret_value() if settings.TAVILY_API_KEY else None
@@ -81,12 +88,15 @@ def print_table(settings) -> int:
         )
     elif tavily_raw is not None:
         rows.append(
-            ("TAVILY_API_KEY", "placeholder", "—", "Tavily value is a template placeholder — treated as unconfigured")
+            (
+                "TAVILY_API_KEY",
+                "placeholder",
+                "—",
+                "Tavily value is a template placeholder — treated as unconfigured",
+            )
         )
     else:
-        rows.append(
-            ("TAVILY_API_KEY", "missing", "—", "Optional (falls back to DuckDuckGo)")
-        )
+        rows.append(("TAVILY_API_KEY", "missing", "—", "Optional (falls back to DuckDuckGo)"))
 
     # Admin key (optional now)
     admin_raw = settings.ADMIN_API_KEY.get_secret_value() if settings.ADMIN_API_KEY else None
@@ -96,12 +106,15 @@ def print_table(settings) -> int:
         )
     elif admin_raw is not None:
         rows.append(
-            ("ADMIN_API_KEY", "placeholder", "—", "Admin value is a template placeholder — treated as unconfigured")
+            (
+                "ADMIN_API_KEY",
+                "placeholder",
+                "—",
+                "Admin value is a template placeholder — treated as unconfigured",
+            )
         )
     else:
-        rows.append(
-            ("ADMIN_API_KEY", "missing", "—", "Optional now; required in production")
-        )
+        rows.append(("ADMIN_API_KEY", "missing", "—", "Optional now; required in production"))
 
     # Search / scraping (optional integrations)
     apify_raw = settings.APIFY_TOKEN.get_secret_value() if settings.APIFY_TOKEN else None
@@ -111,18 +124,28 @@ def print_table(settings) -> int:
         )
     elif apify_raw is not None:
         rows.append(
-            ("APIFY_TOKEN", "placeholder", "—", "APIFY value is a template placeholder — treated as unconfigured")
+            (
+                "APIFY_TOKEN",
+                "placeholder",
+                "—",
+                "APIFY value is a template placeholder — treated as unconfigured",
+            )
         )
     else:
-        rows.append(
-            ("APIFY_TOKEN", "missing", "—", "Optional (Trending/Personal Watch degraded)")
-        )
+        rows.append(("APIFY_TOKEN", "missing", "—", "Optional (Trending/Personal Watch degraded)"))
 
     # Supabase
     if settings.has_supabase:
         rows.append(("SUPABASE_URL + KEY", "set", "present", "Database (separate step)"))
     elif settings.SUPABASE_URL or settings.SUPABASE_SERVICE_ROLE_KEY:
-        rows.append(("SUPABASE_URL + KEY", "placeholder", "—", "Supabase values are template placeholders — treated as unconfigured"))
+        rows.append(
+            (
+                "SUPABASE_URL + KEY",
+                "placeholder",
+                "—",
+                "Supabase values are template placeholders — treated as unconfigured",
+            )
+        )
     else:
         rows.append(("SUPABASE_URL + KEY", "missing", "—", "Database (separate step)"))
 
@@ -136,7 +159,14 @@ def print_table(settings) -> int:
     if settings.has_twilio:
         rows.append(("TWILIO_*", "set", "present", "WhatsApp/SMS alerts"))
     elif twilio_any_set:
-        rows.append(("TWILIO_*", "placeholder", "—", "Twilio values are template placeholders — treated as unconfigured"))
+        rows.append(
+            (
+                "TWILIO_*",
+                "placeholder",
+                "—",
+                "Twilio values are template placeholders — treated as unconfigured",
+            )
+        )
     else:
         rows.append(("TWILIO_*", "missing", "—", "Optional (alerts disabled)"))
 

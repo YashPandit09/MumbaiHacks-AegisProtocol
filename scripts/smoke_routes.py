@@ -125,10 +125,21 @@ def install_hermetic_mocks(mode: str) -> None:
 
     # Stub non-LLM external web/RSS calls so smoke tests never touch the internet
     TrendingAgent.fetch_news = lambda self, kw, limit=5: [  # type: ignore[method-assign]
-        {"title": f"Headline about {kw}", "link": "https://news.example/1", "published": "2026-01-01T00:00:00Z", "source": "Example"}
+        {
+            "title": f"Headline about {kw}",
+            "link": "https://news.example/1",
+            "published": "2026-01-01T00:00:00Z",
+            "source": "Example",
+        }
     ]
     PersonalWatchAgent.search_web_mentions = lambda self, vip, max_results=10: [  # type: ignore[method-assign]
-        {"source": "Web", "title": f"Mention of {vip}", "url": "https://web.example/1", "snippet": "Sample", "content": "Sample"}
+        {
+            "source": "Web",
+            "title": f"Mention of {vip}",
+            "url": "https://web.example/1",
+            "snippet": "Sample",
+            "content": "Sample",
+        }
     ]
 
     class _MockSearch(search_client.SearchProvider):
@@ -147,6 +158,7 @@ def install_hermetic_mocks(mode: str) -> None:
 
     search_client.get_search_provider = lambda: _MockSearch()  # type: ignore[assignment]
     from backend.agents import research_agent as ra_mod
+
     ra_mod.get_search_provider = lambda: _MockSearch()
 
     class _FailingCompletions:
@@ -188,7 +200,9 @@ def run_and_validate(config_name: str, test_client: TestClient) -> Tuple[list, l
             allowed = expected_map[(method, path)]
             ok = status in allowed
             flag = "OK" if ok else "FAIL"
-            print(f"  [{config_name}] {flag:4s} {method:4s} {path:30s} {status} (expected {sorted(allowed)})")
+            print(
+                f"  [{config_name}] {flag:4s} {method:4s} {path:30s} {status} (expected {sorted(allowed)})"
+            )
 
             if not ok:
                 errors.append(
@@ -200,20 +214,28 @@ def run_and_validate(config_name: str, test_client: TestClient) -> Tuple[list, l
             if config_name == "config-1-no-keys-no-demo" and (method, path) in ALL_LLM_ROUTES:
                 code = (parsed or {}).get("detail", {}).get("code")
                 if code != "llm_not_configured":
-                    errors.append(f"[{config_name}] {method} {path} detail.code={code!r}, expected 'llm_not_configured'")
+                    errors.append(
+                        f"[{config_name}] {method} {path} detail.code={code!r}, expected 'llm_not_configured'"
+                    )
             elif config_name == "config-2-no-keys-demo":
                 if path == "/api/readyz" and not (parsed or {}).get("demo_mode"):
                     errors.append(f"[{config_name}] GET /api/readyz demo_mode is not True")
                 if (method, path) in ALL_LLM_ROUTES and not (parsed or {}).get("demo"):
-                    errors.append(f"[{config_name}] {method} {path} missing 'demo': true in response")
+                    errors.append(
+                        f"[{config_name}] {method} {path} missing 'demo': true in response"
+                    )
             elif config_name == "config-3a-dummy-key-401" and (method, path) in SYNC_LLM_ROUTES:
                 code = (parsed or {}).get("detail", {}).get("code")
                 if code != "llm_auth_failed":
-                    errors.append(f"[{config_name}] {method} {path} detail.code={code!r}, expected 'llm_auth_failed'")
+                    errors.append(
+                        f"[{config_name}] {method} {path} detail.code={code!r}, expected 'llm_auth_failed'"
+                    )
             elif config_name == "config-3b-dummy-key-timeout" and (method, path) in SYNC_LLM_ROUTES:
                 code = (parsed or {}).get("detail", {}).get("code")
                 if code != "llm_timeout":
-                    errors.append(f"[{config_name}] {method} {path} detail.code={code!r}, expected 'llm_timeout'")
+                    errors.append(
+                        f"[{config_name}] {method} {path} detail.code={code!r}, expected 'llm_timeout'"
+                    )
 
         except Exception as exc:
             results.append((method, path, "EXCEPTION", str(exc)[:200]))
@@ -262,7 +284,16 @@ def check_route_table() -> list[str]:
 def run_config(config_name: str, env_overrides: dict) -> dict:
     """Run one smoke configuration in an isolated subprocess."""
     env = os.environ.copy()
-    for k in ("LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL", "LLM_FALLBACK_MODEL", "LLM_MAX_RETRIES", "DEMO_MODE", "TAVILY_API_KEY", "SEARCH_PROVIDER"):
+    for k in (
+        "LLM_API_KEY",
+        "LLM_BASE_URL",
+        "LLM_MODEL",
+        "LLM_FALLBACK_MODEL",
+        "LLM_MAX_RETRIES",
+        "DEMO_MODE",
+        "TAVILY_API_KEY",
+        "SEARCH_PROVIDER",
+    ):
         env.pop(k, None)
     env.update(env_overrides)
 
@@ -330,8 +361,14 @@ if __name__ == "__main__":
     configs = [
         ("config-1-no-keys-no-demo", {"DEMO_MODE": "false"}),
         ("config-2-no-keys-demo", {"DEMO_MODE": "true"}),
-        ("config-3a-dummy-key-401", {"LLM_API_KEY": "gsk_dummykey1234567890abcdef", "LLM_MAX_RETRIES": "0"}),
-        ("config-3b-dummy-key-timeout", {"LLM_API_KEY": "gsk_dummykey1234567890abcdef", "LLM_MAX_RETRIES": "0"}),
+        (
+            "config-3a-dummy-key-401",
+            {"LLM_API_KEY": "gsk_dummykey1234567890abcdef", "LLM_MAX_RETRIES": "0"},
+        ),
+        (
+            "config-3b-dummy-key-timeout",
+            {"LLM_API_KEY": "gsk_dummykey1234567890abcdef", "LLM_MAX_RETRIES": "0"},
+        ),
     ]
 
     for config_name, env_overrides in configs:

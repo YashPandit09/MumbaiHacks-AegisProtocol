@@ -64,9 +64,7 @@ def collect_dangerous_inner_html() -> list[str]:
     elem.innerHTML = "..." + x + "...") on the same line as the sink.
     """
     issues = []
-    for f in sorted(FRONTEND_DIR.rglob("*.html")) + sorted(
-        FRONTEND_DIR.rglob("*.js")
-    ):
+    for f in sorted(FRONTEND_DIR.rglob("*.html")) + sorted(FRONTEND_DIR.rglob("*.js")):
         text = f.read_text(errors="ignore")
         for i, line in enumerate(text.splitlines(), start=1):
             if not any(sink in line for sink in HTML_SINKS):
@@ -75,9 +73,7 @@ def collect_dangerous_inner_html() -> list[str]:
             if key in ALLOWLIST:
                 continue
             if _line_has_template_or_concat(line):
-                issues.append(
-                    f"{key}: interpolates untrusted data in innerHTML/outerHTML/write"
-                )
+                issues.append(f"{key}: interpolates untrusted data in innerHTML/outerHTML/write")
     return issues
 
 
@@ -90,17 +86,13 @@ def collect_variable_to_html_sink() -> list[str]:
       2. Flag any sink assignment whose RHS is (only) such a variable.
     """
     issues = []
-    for f in sorted(FRONTEND_DIR.rglob("*.html")) + sorted(
-        FRONTEND_DIR.rglob("*.js")
-    ):
+    for f in sorted(FRONTEND_DIR.rglob("*.html")) + sorted(FRONTEND_DIR.rglob("*.js")):
         text = f.read_text(errors="ignore")
         lines = text.splitlines()
 
         # Pass 1: variables assigned a dangerous RHS (template or concat)
         dangerous_vars: dict[str, int] = {}  # var_name -> line defined
-        assign_re = re.compile(
-            r"^\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(.+)$"
-        )
+        assign_re = re.compile(r"^\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(.+)$")
         for i, line in enumerate(lines, start=1):
             m = assign_re.match(line)
             if not m:
@@ -140,11 +132,9 @@ def collect_dangerous_patterns() -> list[str]:
         "eval(",
         "new Function(",
         'setAttribute("on',
-        'javascript:',
+        "javascript:",
     ]
-    for f in sorted(FRONTEND_DIR.rglob("*.html")) + sorted(
-        FRONTEND_DIR.rglob("*.js")
-    ):
+    for f in sorted(FRONTEND_DIR.rglob("*.html")) + sorted(FRONTEND_DIR.rglob("*.js")):
         text = f.read_text(errors="ignore")
         for i, line in enumerate(text.splitlines(), start=1):
             key = f"{f.name}:{i}"
@@ -152,9 +142,7 @@ def collect_dangerous_patterns() -> list[str]:
                 continue
             for dp in dangerous_patterns:
                 if dp in line:
-                    issues.append(
-                        f"{key}: dangerous pattern '{dp}' in: {line.strip()}"
-                    )
+                    issues.append(f"{key}: dangerous pattern '{dp}' in: {line.strip()}")
     return issues
 
 
@@ -199,8 +187,7 @@ def test_dangerous_inner_html_lint_test_fails_on_bad_sample(tmp_path):
     """Negative test: the lint check must fail when it finds `${` interpolation."""
     bad_js = tmp_path / "bad.js"
     bad_js.write_text(
-        'const elem = document.getElementById("x");\n'
-        'elem.innerHTML = `<div>${userInput}</div>`;\n'
+        'const elem = document.getElementById("x");\nelem.innerHTML = `<div>${userInput}</div>`;\n'
     )
     from tests import test_frontend_xss_lint as lint_mod
 
@@ -218,8 +205,7 @@ def test_variable_to_html_sink_fails_on_bad_sample(tmp_path):
     """Negative test: template literal assigned to a var, then var to innerHTML."""
     bad_js = tmp_path / "bad.js"
     bad_js.write_text(
-        'const html = `<div>${userInput}</div>`;\n'
-        'document.getElementById("x").innerHTML = html;\n'
+        'const html = `<div>${userInput}</div>`;\ndocument.getElementById("x").innerHTML = html;\n'
     )
     from tests import test_frontend_xss_lint as lint_mod
 
@@ -263,57 +249,51 @@ def test_dangerous_patterns_test_fails_on_bad_samples(tmp_path):
         bad1 = tmp_path / "bad1.js"
         bad1.write_text('$("#x").html("<div>" + userInput + "</div>");\n')
         issues = lint_mod.collect_dangerous_patterns()
-        assert any(".html(" in i for i in issues), (
-            f"Expected .html( issue, got: {issues}"
-        )
+        assert any(".html(" in i for i in issues), f"Expected .html( issue, got: {issues}"
 
         # v-html pattern
         bad2 = tmp_path / "bad2.html"
         bad2.write_text('<div v-html="userInput"></div>\n')
         issues = lint_mod.collect_dangerous_patterns()
-        assert any("v-html" in i for i in issues), (
-            f"Expected v-html issue, got: {issues}"
-        )
+        assert any("v-html" in i for i in issues), f"Expected v-html issue, got: {issues}"
 
         # dangerouslySetInnerHTML pattern
         bad3 = tmp_path / "bad3.js"
         bad3.write_text("dangerouslySetInnerHTML={{ __html: userInput }};\n")
         issues = lint_mod.collect_dangerous_patterns()
-        assert any(
-            "dangerouslySetInnerHTML" in i for i in issues
-        ), f"Expected dangerouslySetInnerHTML issue, got: {issues}"
+        assert any("dangerouslySetInnerHTML" in i for i in issues), (
+            f"Expected dangerouslySetInnerHTML issue, got: {issues}"
+        )
 
         # eval( pattern
         bad4 = tmp_path / "bad4.js"
         bad4.write_text("eval(userInput);\n")
         issues = lint_mod.collect_dangerous_patterns()
-        assert any("eval(" in i for i in issues), (
-            f"Expected eval( issue, got: {issues}"
-        )
+        assert any("eval(" in i for i in issues), f"Expected eval( issue, got: {issues}"
 
         # new Function( pattern
         bad5 = tmp_path / "bad5.js"
         bad5.write_text("new Function(userInput)();\n")
         issues = lint_mod.collect_dangerous_patterns()
-        assert any(
-            "new Function(" in i for i in issues
-        ), f"Expected new Function( issue, got: {issues}"
+        assert any("new Function(" in i for i in issues), (
+            f"Expected new Function( issue, got: {issues}"
+        )
 
         # setAttribute("on... pattern
         bad6 = tmp_path / "bad6.js"
         bad6.write_text('el.setAttribute("onclick", userInput);\n')
         issues = lint_mod.collect_dangerous_patterns()
-        assert any(
-            'setAttribute("on' in i for i in issues
-        ), f"Expected setAttribute('on...' issue, got: {issues}"
+        assert any('setAttribute("on' in i for i in issues), (
+            f"Expected setAttribute('on...' issue, got: {issues}"
+        )
 
         # javascript: URL pattern
         bad7 = tmp_path / "bad7.js"
         bad7.write_text('const url = "javascript:alert(1)";\n')
         issues = lint_mod.collect_dangerous_patterns()
-        assert any(
-            "javascript:" in i for i in issues
-        ), f"Expected javascript: URL issue, got: {issues}"
+        assert any("javascript:" in i for i in issues), (
+            f"Expected javascript: URL issue, got: {issues}"
+        )
     finally:
         lint_mod.FRONTEND_DIR = orig_frontend_dir
 
@@ -339,7 +319,7 @@ def escapeHtml_python(text):
 
 def test_escapeHtml_neutralizes_malicious_claim_text():
     """escapeHtml must neutralize XSS payloads in claim text."""
-    malicious_claim = '<img src=x onerror=alert(1)>'
+    malicious_claim = "<img src=x onerror=alert(1)>"
     escaped = escapeHtml_python(malicious_claim)
     # HTML tags must be escaped so they are not parsed as HTML
     assert "&lt;img" in escaped
@@ -360,7 +340,7 @@ def test_escapeHtml_neutralizes_malicious_url():
 
 def test_escapeHtml_neutralizes_malicious_source_title():
     """escapeHtml must neutralize malicious source titles in evidence."""
-    malicious_title = '<img src=x onerror=alert(1)>'
+    malicious_title = "<img src=x onerror=alert(1)>"
     escaped = escapeHtml_python(malicious_title)
     assert "&lt;img" in escaped
     # The onerror text is preserved but inside escaped tags (inert)

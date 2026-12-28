@@ -32,14 +32,14 @@ def _twitter_actor_id() -> str:
 class PersonalWatchAgent:
     """
     The Personal Watch Agent monitors mentions of VIPs across the web and social media.
-    
+
     Key Features:
     - Web search using DuckDuckGo (no API key required)
     - Twitter search using Apify
     - AI-powered threat analysis
     - WhatsApp alerting for high-risk threats
     """
-    
+
     def __init__(self):
         """Initialize the Personal Watch Agent."""
         # Apify client for Twitter scraping
@@ -50,73 +50,72 @@ class PersonalWatchAgent:
         else:
             self.apify_client = None
             logger.warning("APIFY_TOKEN not configured — Twitter search will be disabled")
-        
+
         logger.info("Personal Watch Agent initialized")
-    
+
     def search_web_mentions(self, vip_name: str, max_results: int = 10) -> List[Dict[str, Any]]:
         """
         Search the web for mentions of the VIP using DuckDuckGo.
-        
+
         Args:
             vip_name: Name of the VIP to search for
             max_results: Maximum number of results to return
-            
+
         Returns:
             List of search results with title, link, and snippet
         """
         try:
             logger.info(f"Searching web for mentions of: {vip_name}")
-            
+
             # Use DuckDuckGo search
             ddgs = DDGS()
             results = ddgs.text(vip_name, max_results=max_results)
-            
+
             # Format results
             mentions = []
             for result in results:
-                mentions.append({
-                    "source": "Web",
-                    "title": result.get("title", ""),
-                    "url": result.get("href", ""),
-                    "snippet": result.get("body", ""),
-                    "content": f"{result.get('title', '')} - {result.get('body', '')}"
-                })
-            
+                mentions.append(
+                    {
+                        "source": "Web",
+                        "title": result.get("title", ""),
+                        "url": result.get("href", ""),
+                        "snippet": result.get("body", ""),
+                        "content": f"{result.get('title', '')} - {result.get('body', '')}",
+                    }
+                )
+
             logger.info(f"Found {len(mentions)} web mentions")
             return mentions
-            
+
         except Exception as e:
             logger.error(f"Error searching web mentions: {str(e)}")
             return []
-    
+
     def search_social_mentions(
-        self, 
-        vip_name: str, 
-        official_handle: Optional[str] = None,
-        max_results: int = 10
+        self, vip_name: str, official_handle: Optional[str] = None, max_results: int = 10
     ) -> List[Dict[str, Any]]:
         """
         Search Twitter for mentions of the VIP, excluding their own posts.
-        
+
         Args:
             vip_name: Name of the VIP to search for
             official_handle: VIP's official Twitter handle (to exclude their posts)
             max_results: Maximum number of results to return
-            
+
         Returns:
             List of tweets mentioning the VIP
         """
         if not self.apify_client:
             logger.warning("Apify client not available - skipping Twitter search")
             return []
-        
+
         try:
             logger.info(f"Searching Twitter for mentions of: {vip_name}")
 
             # Build search query - exclude VIP's own posts
             if official_handle:
                 # Remove @ if present
-                handle = official_handle.lstrip('@')
+                handle = official_handle.lstrip("@")
                 query = f'"{vip_name}" -from:{handle}'
             else:
                 query = f'"{vip_name}"'
@@ -129,7 +128,7 @@ class PersonalWatchAgent:
                 run_input={
                     "searchTerms": [query],
                     "maxTweets": max_results,
-                    "includeSearchTerms": True
+                    "includeSearchTerms": True,
                 },
                 run_timeout=timedelta(seconds=120),
                 logger=None,
@@ -141,17 +140,16 @@ class PersonalWatchAgent:
 
             status = run.status
             status_message = run.status_message or ""
-            if status == "FAILED" and status_message and any(
-                token in status_message.lower()
-                for token in ("quota", "limit", "monthly")
+            if (
+                status == "FAILED"
+                and status_message
+                and any(token in status_message.lower() for token in ("quota", "limit", "monthly"))
             ):
                 logger.error(f"Apify quota exceeded: {status_message}")
                 return [], "failed: apify_quota_exceeded"
 
             if status != "SUCCEEDED":
-                logger.error(
-                    f"Twitter scraper failed with status: {status} {status_message}"
-                )
+                logger.error(f"Twitter scraper failed with status: {status} {status_message}")
                 return [], "failed: apify_run_error"
 
             # Get results
@@ -168,14 +166,16 @@ class PersonalWatchAgent:
             # Format results
             mentions = []
             for item in items:
-                mentions.append({
-                    "source": "Twitter",
-                    "author": item.get("author", {}).get("userName", "Unknown"),
-                    "content": item.get("text", ""),
-                    "url": item.get("url", ""),
-                    "likes": item.get("likeCount", 0),
-                    "retweets": item.get("retweetCount", 0)
-                })
+                mentions.append(
+                    {
+                        "source": "Twitter",
+                        "author": item.get("author", {}).get("userName", "Unknown"),
+                        "content": item.get("text", ""),
+                        "url": item.get("url", ""),
+                        "likes": item.get("likeCount", 0),
+                        "retweets": item.get("retweetCount", 0),
+                    }
+                )
 
             logger.info(f"Found {len(mentions)} Twitter mentions")
             return mentions, "ok"
@@ -183,7 +183,7 @@ class PersonalWatchAgent:
         except Exception as e:
             logger.error(f"Error searching Twitter mentions: {type(e).__name__}")
             return [], "failed: apify_run_error"
-    
+
     async def scan_async(self, vip_profile: Dict[str, Any]) -> Dict[str, Any]:
         """Async scan for a VIP profile using `analyze_security_risk_async`."""
         vip_name = vip_profile.get("name", "")
@@ -198,12 +198,8 @@ class PersonalWatchAgent:
 
         # web (duckduckgo)
         try:
-            web_mentions = await asyncio.to_thread(
-                self.search_web_mentions, vip_name
-            )
-            source_status["web"] = (
-                "ok" if web_mentions else "failed: no items returned"
-            )
+            web_mentions = await asyncio.to_thread(self.search_web_mentions, vip_name)
+            source_status["web"] = "ok" if web_mentions else "failed: no items returned"
         except Exception as exc:  # noqa: BLE001
             source_status["web"] = f"failed: {type(exc).__name__}"
             web_mentions = []

@@ -65,6 +65,7 @@ async def test_claim_text_not_in_full_at_info(caplog):
     assert long_claim not in log_text, "Full 200-char claim leaked into INFO logs"
     # Hash + preview should appear
     import hashlib
+
     claim_hash = hashlib.sha256(long_claim.encode("utf-8")).hexdigest()
     assert claim_hash in log_text
     assert long_claim[:40] in log_text
@@ -77,8 +78,13 @@ def test_request_id_propagated_during_request():
         assert get_request_id() == "test-req-id-123"
         # A log record emitted while a request id is set carries it
         record = logging.LogRecord(
-            name="test", level=logging.INFO, pathname="", lineno=0,
-            msg="test message", args=(), exc_info=None,
+            name="test",
+            level=logging.INFO,
+            pathname="",
+            lineno=0,
+            msg="test message",
+            args=(),
+            exc_info=None,
         )
         RequestIdFilter().filter(record)
         assert record.request_id == "test-req-id-123"

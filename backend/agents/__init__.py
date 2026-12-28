@@ -12,10 +12,10 @@ from .scout_agent import ScoutAgent
 from .trending_agent import TrendingAgent
 
 __all__ = [
-    'ClaimIngestionAgent',
-    'ResearchAgent',
-    'InvestigatorAgent',
-    'CoordinatorAgent',
-    'ScoutAgent',
-    'TrendingAgent',
+    "ClaimIngestionAgent",
+    "ResearchAgent",
+    "InvestigatorAgent",
+    "CoordinatorAgent",
+    "ScoutAgent",
+    "TrendingAgent",
 ]

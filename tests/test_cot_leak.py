@@ -140,9 +140,7 @@ def test_cot_leak_never_reaches_logs(monkeypatch, caplog):
             )
 
         log_text = "\n".join(r.getMessage() for r in caplog.records)
-        assert canary not in log_text, (
-            f"Canary {canary!r} leaked into logs: {log_text[:500]}"
-        )
+        assert canary not in log_text, f"Canary {canary!r} leaked into logs: {log_text[:500]}"
         assert "reasoning_content" not in log_text
     finally:
         os.environ.clear()

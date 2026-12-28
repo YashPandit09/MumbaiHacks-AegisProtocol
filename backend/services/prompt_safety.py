@@ -46,9 +46,7 @@ def _neutralize_delimiters(text: str) -> str:
     text = _DELIMITER_TAG_RE.sub(
         lambda m: m.group(0).replace("<", "&lt;").replace(">", "&gt;"), text
     )
-    text = _PARTIAL_DELIMITER_RE.sub(
-        lambda m: m.group(0).replace("<", "&lt;"), text
-    )
+    text = _PARTIAL_DELIMITER_RE.sub(lambda m: m.group(0).replace("<", "&lt;"), text)
     return text
 
 

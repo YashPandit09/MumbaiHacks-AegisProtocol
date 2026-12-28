@@ -14,7 +14,6 @@ import importlib
 import os
 
 
-
 def _reload_main_with_env(env_dict: dict):
     """Set env vars, reload main module, return TestClient."""
     for k, v in env_dict.items():

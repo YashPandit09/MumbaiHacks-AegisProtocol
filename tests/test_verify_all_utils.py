@@ -15,16 +15,14 @@ INLINE_HANDLER_RE = re.compile(r'\son[a-z]+=["\']')
 def test_inline_handler_regex_matches_real_handlers():
     """Real inline event handlers must be matched."""
     samples = [
-        '<button onclick="fillExample(\'foo\')">',
+        "<button onclick=\"fillExample('foo')\">",
         '<div onsubmit="handleSubmit()">',
         '<a onmouseover="track(this)">',
         ' onclick="doSomething()"',
         ' onchange="updateValue()"',
     ]
     for sample in samples:
-        assert INLINE_HANDLER_RE.search(sample), (
-            f"Should match inline handler in: {sample!r}"
-        )
+        assert INLINE_HANDLER_RE.search(sample), f"Should match inline handler in: {sample!r}"
 
 
 def test_inline_handler_regex_rejects_false_positives():
@@ -32,15 +30,13 @@ def test_inline_handler_regex_rejects_false_positives():
     samples = [
         'content="text/html"',
         'data-onclick="foo"',
-        'onclick',  # no = or quote
-        'onclick=',  # no quote
+        "onclick",  # no = or quote
+        "onclick=",  # no quote
         'title="click here"',
         'class="button"',
     ]
     for sample in samples:
-        assert not INLINE_HANDLER_RE.search(sample), (
-            f"Should NOT match false positive: {sample!r}"
-        )
+        assert not INLINE_HANDLER_RE.search(sample), f"Should NOT match false positive: {sample!r}"
 
 
 def test_inline_handler_rejects_content_attribute():

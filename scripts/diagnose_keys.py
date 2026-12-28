@@ -1,4 +1,5 @@
 from dotenv import load_dotenv
+
 load_dotenv()
 
 import os
@@ -8,8 +9,10 @@ print("=== API Key Diagnostics ===")
 
 print("\nLLM Settings Presence:")
 from pathlib import Path
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from backend.config import get_settings
+
 s = get_settings()
 print("  LLM_API_KEY:", "present" if s.has_llm else "missing")
 print("  LLM_BASE_URL:", s.LLM_BASE_URL)
@@ -21,6 +24,7 @@ if not s.has_llm:
 else:
     try:
         import requests
+
         r = requests.post(
             f"{s.LLM_BASE_URL.rstrip('/')}/chat/completions",
             headers={"Authorization": f"Bearer {s.LLM_API_KEY.get_secret_value()}"},
@@ -42,6 +46,7 @@ for name in ["SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY"]:
 print("\nSupabase Connectivity:")
 try:
     from supabase import create_client
+
     url = os.getenv("SUPABASE_URL")
     key = os.getenv("SUPABASE_SERVICE_ROLE_KEY")
     if not url or not key:

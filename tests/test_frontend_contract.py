@@ -46,11 +46,7 @@ def get_openapi_routes() -> dict:
             required = []
             if "$ref" in schema_ref:
                 ref_name = schema_ref["$ref"].split("/")[-1]
-                comp_schema = (
-                    schema.get("components", {})
-                    .get("schemas", {})
-                    .get(ref_name, {})
-                )
+                comp_schema = schema.get("components", {}).get("schemas", {}).get(ref_name, {})
                 required = comp_schema.get("required", [])
             else:
                 required = schema_ref.get("required", [])
@@ -86,7 +82,7 @@ def test_frontend_fetch_calls_match_openapi():
         frontend_segs = _segment_tuple(url)
 
         matched = False
-        for (route_method, route_path) in routes:
+        for route_method, route_path in routes:
             if route_method != method:
                 continue
             route_segs = _segment_tuple(route_path)
@@ -111,9 +107,7 @@ def test_frontend_fetch_calls_match_openapi():
                 )
 
     if errors:
-        pytest.fail(
-            "Frontend <-> API contract violations:\n" + "\n".join(errors)
-        )
+        pytest.fail("Frontend <-> API contract violations:\n" + "\n".join(errors))
 
 
 def test_resolve_url_template_apibase():
@@ -128,13 +122,9 @@ def test_resolve_url_template_window_backend_base():
 
 def test_resolve_url_template_params():
     """encodeURIComponent and ${...} become {param}."""
+    assert resolve_url_template("/api/claims/${claim_id}") == "/api/claims/{param}"
     assert (
-        resolve_url_template("/api/claims/${claim_id}")
-        == "/api/claims/{param}"
-    )
-    assert (
-        resolve_url_template('/api/claims/${encodeURIComponent(claimId)}')
-        == "/api/claims/{param}"
+        resolve_url_template("/api/claims/${encodeURIComponent(claimId)}") == "/api/claims/{param}"
     )
 
 
@@ -145,7 +135,4 @@ def test_resolve_url_template_stray_braces():
 
 def test_resolve_url_template_query_string_preserved():
     """Query strings are preserved."""
-    assert (
-        resolve_url_template("/api/search?q=${q}")
-        == "/api/search?q={param}"
-    )
+    assert resolve_url_template("/api/search?q=${q}") == "/api/search?q={param}"

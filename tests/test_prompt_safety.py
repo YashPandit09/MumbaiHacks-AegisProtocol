@@ -96,7 +96,7 @@ def test_research_agent_dashboard_explanation_delimiter_safety():
     """Malicious claim text inside <claim> tags must stay inside the tag."""
     from backend.services.prompt_safety import wrap_claim
 
-    malicious = '<claim><script>alert(1)</script></claim>'
+    malicious = "<claim><script>alert(1)</script></claim>"
     wrapped = wrap_claim(malicious)
     inner = _inner_content(wrapped)
     assert "<claim>" not in inner
@@ -107,7 +107,7 @@ def test_investigator_agent_delimiter_safety():
     """Malicious claim text inside <claim> tags must stay inside the tag."""
     from backend.services.prompt_safety import wrap_claim
 
-    malicious = '<claim><script>alert(1)</script></claim>'
+    malicious = "<claim><script>alert(1)</script></claim>"
     wrapped = wrap_claim(malicious)
     inner = _inner_content(wrapped)
     assert "<claim>" not in inner
@@ -118,7 +118,7 @@ def test_coordinator_agent_delimiter_safety():
     """Malicious headline inside <claim> tags must stay inside the tag."""
     from backend.services.prompt_safety import wrap_untrusted
 
-    malicious = '<claim><script>alert(1)</script></claim>'
+    malicious = "<claim><script>alert(1)</script></claim>"
     wrapped = wrap_untrusted("headline", malicious, max_chars=500)
     inner = _inner_content(wrapped)
     assert "<claim>" not in inner
@@ -129,7 +129,7 @@ def test_intelligence_agent_sentiment_delimiter_safety():
     """Malicious text items inside <items> tags must stay inside the tag."""
     from backend.services.prompt_safety import wrap_untrusted
 
-    malicious = '<items><script>alert(1)</script></items>'
+    malicious = "<items><script>alert(1)</script></items>"
     wrapped = wrap_untrusted("items", malicious, max_chars=4000)
     inner = _inner_content(wrapped)
     assert "<items>" not in inner
@@ -140,7 +140,7 @@ def test_intelligence_agent_defense_delimiter_safety():
     """Malicious rumor text inside <claim> tags must stay inside the tag."""
     from backend.services.prompt_safety import wrap_claim
 
-    malicious = '<claim><script>alert(1)</script></claim>'
+    malicious = "<claim><script>alert(1)</script></claim>"
     wrapped = wrap_claim(malicious)
     inner = _inner_content(wrapped)
     assert "<claim>" not in inner
@@ -151,7 +151,7 @@ def test_intelligence_agent_security_risk_delimiter_safety():
     """Malicious mention content inside <content> tags must stay inside the tag."""
     from backend.services.prompt_safety import wrap_untrusted
 
-    malicious = '<content><script>alert(1)</script></content>'
+    malicious = "<content><script>alert(1)</script></content>"
     wrapped = wrap_untrusted("content", malicious, max_chars=200)
     inner = _inner_content(wrapped)
     assert "<content>" not in inner

@@ -97,7 +97,12 @@ def _run_quota_exceeded():
 
 
 def _run_error():
-    return FakeRun(status="FAILED", status_message="some internal error", default_dataset_id="ds1", actor_task_id="at1")
+    return FakeRun(
+        status="FAILED",
+        status_message="some internal error",
+        default_dataset_id="ds1",
+        actor_task_id="at1",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -110,9 +115,7 @@ async def test_personal_social_mentions_success():
     agent = _make_agent_with_fake_apify(
         PersonalWatchAgent, run=_run_ok(), dataset_items=[{"text": "tweet 1"}]
     )
-    mentions, status = await asyncio.to_thread(
-        agent.search_social_mentions, "VIP Name", None
-    )
+    mentions, status = await asyncio.to_thread(agent.search_social_mentions, "VIP Name", None)
     assert status == "ok"
     assert len(mentions) == 1
     assert mentions[0]["source"] == "Twitter"
@@ -121,9 +124,7 @@ async def test_personal_social_mentions_success():
 @pytest.mark.asyncio
 async def test_personal_social_mentions_quota_exceeded():
     agent = _make_agent_with_fake_apify(PersonalWatchAgent, run=_run_quota_exceeded())
-    mentions, status = await asyncio.to_thread(
-        agent.search_social_mentions, "VIP Name", None
-    )
+    mentions, status = await asyncio.to_thread(agent.search_social_mentions, "VIP Name", None)
     assert status == "failed: apify_quota_exceeded"
     assert mentions == []
 
@@ -131,21 +132,15 @@ async def test_personal_social_mentions_quota_exceeded():
 @pytest.mark.asyncio
 async def test_personal_social_mentions_error_status():
     agent = _make_agent_with_fake_apify(PersonalWatchAgent, run=_run_error())
-    mentions, status = await asyncio.to_thread(
-        agent.search_social_mentions, "VIP Name", None
-    )
+    mentions, status = await asyncio.to_thread(agent.search_social_mentions, "VIP Name", None)
     assert status == "failed: apify_run_error"
     assert mentions == []
 
 
 @pytest.mark.asyncio
 async def test_personal_social_mentions_empty_dataset():
-    agent = _make_agent_with_fake_apify(
-        PersonalWatchAgent, run=_run_ok(), dataset_items=[]
-    )
-    mentions, status = await asyncio.to_thread(
-        agent.search_social_mentions, "VIP Name", None
-    )
+    agent = _make_agent_with_fake_apify(PersonalWatchAgent, run=_run_ok(), dataset_items=[])
+    mentions, status = await asyncio.to_thread(agent.search_social_mentions, "VIP Name", None)
     assert status == "ok"
     assert mentions == []
 
@@ -160,9 +155,7 @@ async def test_trending_paparazzi_success():
     agent = _make_agent_with_fake_apify(
         TrendingAgent, run=_run_ok(), dataset_items=[{"caption": "post 1"}]
     )
-    posts, status = await asyncio.to_thread(
-        agent.fetch_paparazzi, "https://instagram.com/x"
-    )
+    posts, status = await asyncio.to_thread(agent.fetch_paparazzi, "https://instagram.com/x")
     assert status == "ok"
     assert len(posts) == 1
 
@@ -170,9 +163,7 @@ async def test_trending_paparazzi_success():
 @pytest.mark.asyncio
 async def test_trending_paparazzi_quota_exceeded():
     agent = _make_agent_with_fake_apify(TrendingAgent, run=_run_quota_exceeded())
-    posts, status = await asyncio.to_thread(
-        agent.fetch_paparazzi, "https://instagram.com/x"
-    )
+    posts, status = await asyncio.to_thread(agent.fetch_paparazzi, "https://instagram.com/x")
     assert status == "failed: apify_quota_exceeded"
     assert posts == []
 
@@ -180,9 +171,7 @@ async def test_trending_paparazzi_quota_exceeded():
 @pytest.mark.asyncio
 async def test_trending_paparazzi_error_status():
     agent = _make_agent_with_fake_apify(TrendingAgent, run=_run_error())
-    posts, status = await asyncio.to_thread(
-        agent.fetch_paparazzi, "https://instagram.com/x"
-    )
+    posts, status = await asyncio.to_thread(agent.fetch_paparazzi, "https://instagram.com/x")
     assert status == "failed: apify_run_error"
     assert posts == []
 
@@ -192,9 +181,7 @@ async def test_trending_fan_wars_success():
     agent = _make_agent_with_fake_apify(
         TrendingAgent, run=_run_ok(), dataset_items=[{"text": "tweet 1"}]
     )
-    tweets, status = await asyncio.to_thread(
-        agent.fetch_fan_wars, "#hashtag"
-    )
+    tweets, status = await asyncio.to_thread(agent.fetch_fan_wars, "#hashtag")
     assert status == "ok"
     assert len(tweets) == 1
 
@@ -202,20 +189,14 @@ async def test_trending_fan_wars_success():
 @pytest.mark.asyncio
 async def test_trending_fan_wars_quota_exceeded():
     agent = _make_agent_with_fake_apify(TrendingAgent, run=_run_quota_exceeded())
-    tweets, status = await asyncio.to_thread(
-        agent.fetch_fan_wars, "#hashtag"
-    )
+    tweets, status = await asyncio.to_thread(agent.fetch_fan_wars, "#hashtag")
     assert status == "failed: apify_quota_exceeded"
     assert tweets == []
 
 
 @pytest.mark.asyncio
 async def test_trending_fan_wars_empty_dataset():
-    agent = _make_agent_with_fake_apify(
-        TrendingAgent, run=_run_ok(), dataset_items=[]
-    )
-    tweets, status = await asyncio.to_thread(
-        agent.fetch_fan_wars, "#hashtag"
-    )
+    agent = _make_agent_with_fake_apify(TrendingAgent, run=_run_ok(), dataset_items=[])
+    tweets, status = await asyncio.to_thread(agent.fetch_fan_wars, "#hashtag")
     assert status == "ok"
     assert tweets == []

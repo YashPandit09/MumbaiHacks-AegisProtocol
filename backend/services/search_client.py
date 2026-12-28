@@ -128,9 +128,7 @@ class SearchProvider:
 
     name: str = "base"
 
-    async def search(
-        self, query: str, max_results: Optional[int] = None
-    ) -> List[SearchResult]:
+    async def search(self, query: str, max_results: Optional[int] = None) -> List[SearchResult]:
         raise NotImplementedError
 
 
@@ -217,9 +215,7 @@ class DuckDuckGoSearchProvider(SearchProvider):
                 )
         return dedupe_and_normalize_results(raw, max_results=limit)
 
-    async def search(
-        self, query: str, max_results: Optional[int] = None
-    ) -> List[SearchResult]:
+    async def search(self, query: str, max_results: Optional[int] = None) -> List[SearchResult]:
         settings = get_settings()
         limit = max_results if max_results is not None else settings.SEARCH_MAX_RESULTS
         try:
@@ -238,9 +234,7 @@ class NoneSearchProvider(SearchProvider):
 
     name = "none"
 
-    async def search(
-        self, query: str, max_results: Optional[int] = None
-    ) -> List[SearchResult]:
+    async def search(self, query: str, max_results: Optional[int] = None) -> List[SearchResult]:
         return []
 
 

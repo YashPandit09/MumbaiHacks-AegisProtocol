@@ -20,8 +20,14 @@ def test_dedupe_drop_empty_and_truncate():
     items = [
         SearchResult(title="Empty", url="https://empty.example/1", snippet="   "),
         SearchResult(title="First", url="https://Example.com/article/#sec", snippet=long_snippet),
-        SearchResult(title="Duplicate", url="https://example.com/article", snippet="duplicate body"),
-        SearchResult(title="Second", url="https://www.reuters.com/world/item", snippet="Valid fact check snippet"),
+        SearchResult(
+            title="Duplicate", url="https://example.com/article", snippet="duplicate body"
+        ),
+        SearchResult(
+            title="Second",
+            url="https://www.reuters.com/world/item",
+            snippet="Valid fact check snippet",
+        ),
     ]
     cleaned = dedupe_and_normalize_results(items)
     assert len(cleaned) == 2

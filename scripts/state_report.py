@@ -36,18 +36,24 @@ def run(cmd: list[str]) -> tuple[int, str, str]:
     import subprocess as _sp
 
     try:
-        proc = _sp.run(cmd, capture_output=True, text=True, timeout=120, errors="replace", cwd=REPO_ROOT)
+        proc = _sp.run(
+            cmd, capture_output=True, text=True, timeout=120, errors="replace", cwd=REPO_ROOT
+        )
         return proc.returncode, proc.stdout or "", proc.stderr or ""
     except _sp.TimeoutExpired as e:
-        return -1, e.stdout.decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or ""), e.stderr.decode(errors="replace") if isinstance(e.stderr, bytes) else (e.stderr or "")
+        return (
+            -1,
+            e.stdout.decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or ""),
+            e.stderr.decode(errors="replace") if isinstance(e.stderr, bytes) else (e.stderr or ""),
+        )
     except Exception as e:
         return -1, "", str(e)
 
 
 def section(title: str) -> None:
-    print(f"\n{'='*70}")
+    print(f"\n{'=' * 70}")
     print(title)
-    print(f"{'='*70}")
+    print(f"{'=' * 70}")
 
 
 def git_info() -> None:
@@ -82,9 +88,15 @@ def effective_settings() -> None:
     # Check which .env.example keys are missing from .env / env
     print("\nEnv var presence (from settings):")
     for key in [
-        "LLM_API_KEY", "TAVILY_API_KEY", "APIFY_TOKEN", "ADMIN_API_KEY",
-        "SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY",
-        "TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_PHONE_NUMBER",
+        "LLM_API_KEY",
+        "TAVILY_API_KEY",
+        "APIFY_TOKEN",
+        "ADMIN_API_KEY",
+        "SUPABASE_URL",
+        "SUPABASE_SERVICE_ROLE_KEY",
+        "TWILIO_ACCOUNT_SID",
+        "TWILIO_AUTH_TOKEN",
+        "TWILIO_PHONE_NUMBER",
     ]:
         val = os.environ.get(key)
         if val is None:
@@ -125,15 +137,27 @@ def strict_schema_walk() -> None:
             # Check additionalProperties
             if node.get("type") == "object" or "properties" in node:
                 if node.get("additionalProperties") is not False:
-                    problems.append(f"{path}: additionalProperties is not False (value={node.get('additionalProperties')})")
+                    problems.append(
+                        f"{path}: additionalProperties is not False (value={node.get('additionalProperties')})"
+                    )
                 # Check required covers all properties
                 missing_required = set(props.keys()) - set(required)
                 if missing_required:
                     problems.append(f"{path}: required missing keys: {sorted(missing_required)}")
                 # Check for unsupported keywords
-                unsupported = ["minimum", "maximum", "minLength", "maxLength",
-                               "minItems", "maxItems", "default", "format",
-                               "pattern", "examples", "title"]
+                unsupported = [
+                    "minimum",
+                    "maximum",
+                    "minLength",
+                    "maxLength",
+                    "minItems",
+                    "maxItems",
+                    "default",
+                    "format",
+                    "pattern",
+                    "examples",
+                    "title",
+                ]
                 found_unsupported = [k for k in unsupported if k in node]
                 if found_unsupported:
                     problems.append(f"{path}: unsupported keywords: {found_unsupported}")
@@ -163,7 +187,9 @@ def strict_schema_walk() -> None:
     for p in problems:
         print(f"  - {p}")
     if not problems:
-        print("  All object nodes have additionalProperties=false and required == list(properties).")
+        print(
+            "  All object nodes have additionalProperties=false and required == list(properties)."
+        )
 
 
 def llm_capabilities() -> None:
@@ -194,10 +220,21 @@ def source_tier_table() -> None:
     from backend.services.source_quality import classify_tier, is_denylisted
 
     domains = [
-        "who.int", "politifact.com", "leadstories.com", "usatoday.com",
-        "cbsnews.com", "cnbctv18.com", "economictimes.indiatimes.com",
-        "m.economictimes.com", "realclearscience.com", "consensus.app",
-        "astronimus.com", "facebook.com", "example.org", "nic.in", "foo.gov.in",
+        "who.int",
+        "politifact.com",
+        "leadstories.com",
+        "usatoday.com",
+        "cbsnews.com",
+        "cnbctv18.com",
+        "economictimes.indiatimes.com",
+        "m.economictimes.com",
+        "realclearscience.com",
+        "consensus.app",
+        "astronimus.com",
+        "facebook.com",
+        "example.org",
+        "nic.in",
+        "foo.gov.in",
     ]
     print(f"{'Domain':<42} {'Tier':<6} {'Denylisted':<12}")
     print("-" * 60)

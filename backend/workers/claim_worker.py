@@ -48,9 +48,7 @@ async def process_claim(claim_id: str) -> None:
             timeout=CLAIM_PROCESSING_TIMEOUT,
         )
     except asyncio.TimeoutError:
-        error_msg = (
-            f"Claim processing timed out after {CLAIM_PROCESSING_TIMEOUT} seconds"
-        )
+        error_msg = f"Claim processing timed out after {CLAIM_PROCESSING_TIMEOUT} seconds"
         logger.error("[ClaimWorker] [%s] %s", claim_id, error_msg)
         try:
             update_claim_status(claim_id, "failed", error=error_msg)

@@ -1,13 +1,25 @@
 import uuid
 from enum import Enum
-from sqlalchemy import Column, String, Text, Integer, Boolean, DateTime, ForeignKey, JSON, Enum as SAEnum
+from sqlalchemy import (
+    Column,
+    String,
+    Text,
+    Integer,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    JSON,
+    Enum as SAEnum,
+)
 from sqlalchemy.orm import declarative_base
 
 Base = declarative_base()
 
+
 class BollywoodType(Enum):
     STAR = "STAR"
     MOVIE = "MOVIE"
+
 
 class BollywoodAsset(Base):
     __tablename__ = "bollywood_assets"
@@ -17,6 +29,7 @@ class BollywoodAsset(Base):
     type = Column(SAEnum(BollywoodType, name="bollywood_type"), nullable=False)
     identifiers = Column(JSON, nullable=True)
     last_scan = Column(DateTime, nullable=True)
+
 
 class TrendingReport(Base):
     __tablename__ = "trending_reports"

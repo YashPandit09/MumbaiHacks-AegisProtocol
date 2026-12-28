@@ -64,8 +64,14 @@ async def run_live_diagnostics() -> Tuple[List[Tuple[str, str, int, str]], int]:
                 if model_id in available_models:
                     rows.append((f"Model ({label})", "OK", 0, f"{model_id} available"))
                 else:
-                    suggestions = difflib.get_close_matches(model_id, available_models, n=3, cutoff=0.3)
-                    hint = f"did you mean: {', '.join(suggestions)}" if suggestions else "no close match"
+                    suggestions = difflib.get_close_matches(
+                        model_id, available_models, n=3, cutoff=0.3
+                    )
+                    hint = (
+                        f"did you mean: {', '.join(suggestions)}"
+                        if suggestions
+                        else "no close match"
+                    )
                     failures += 1
                     rows.append((f"Model ({label})", "FAIL", 0, f"{model_id} not found ({hint})"))
 
@@ -82,7 +88,9 @@ async def run_live_diagnostics() -> Tuple[List[Tuple[str, str, int, str]], int]:
         except LLMError as exc:
             lat = int((time.perf_counter() - t1) * 1000)
             failures += 1
-            rows.append(("LLM (generate_json)", "FAIL", lat, f"{exc.error_code}: {exc.message[:60]}"))
+            rows.append(
+                ("LLM (generate_json)", "FAIL", lat, f"{exc.error_code}: {exc.message[:60]}")
+            )
 
     # Search provider check
     provider = get_search_provider()
