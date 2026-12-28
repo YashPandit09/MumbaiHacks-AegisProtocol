@@ -1,6 +1,8 @@
 # AegisProtocol — Grounded Multi-Agent Misinformation Defense & Market Watchdog
 
+<!-- OWNER TO CONFIRM -->
 > **Top 10% — Mumbai Hacks** | Production-hardened FastAPI multi-agent platform for evidence-grounded claim verification, prompt-injection defense, and stock-anomaly correlation.
+<!-- /OWNER TO CONFIRM -->
 
 [![CI](https://github.com/YashPandit09/MumbaiHacks-AegisProtocol/actions/workflows/ci.yml/badge.svg)](https://github.com/YashPandit09/MumbaiHacks-AegisProtocol/actions/workflows/ci.yml)
 ![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-blue)
@@ -75,7 +77,9 @@ flowchart LR
 - **API & Web Server:** Python 3.12+, FastAPI, Uvicorn, Pydantic v2, `pydantic-settings`, `python-dotenv`
 - **AI & Search:** OpenAI SDK (`AsyncOpenAI`, Groq-compatible), Tavily API (via `httpx`), `ddgs` (DuckDuckGo fallback)
 - **Market, Social & Alerting:** `yfinance`, `pandas`, `numpy`, `feedparser`, `requests`, `apify-client`, `twilio`
+<!-- OWNER TO CONFIRM -->
 - **Storage & Dataset:** Supabase (PostgreSQL, optional with in-memory fallback); gzipped WELFake sample (`backend/data/dashboard_sample.jsonl.gz`, 5,000 claims, ~207 KB — 86.1% smaller than the original 1.49 MB XLSX)
+<!-- /OWNER TO CONFIRM -->
 - **Frontend:** Vanilla HTML/CSS/JS served by FastAPI, Chart.js 4.4.1 (SRI-verified)
 - **Quality & Supply Chain:** `pytest`, `ruff`, `pip-audit`, hash-locked `requirements.txt` / `requirements-dev.txt` (`pip-tools`), GitHub Actions CI
 
@@ -196,3 +200,13 @@ pip-compile --allow-unsafe --generate-hashes --output-file=requirements-dev.txt 
 ### Limitations
 The evaluation set (`eval/claims.jsonl`) is a small hand-labelled development set (21 claims). Prompts and pipeline logic were developed while looking at earlier dev claims, so any score measured on it will be optimistic. Live results also depend on free-tier provider limits (rate limits, daily request caps, and variable `Retry-After` waits) and live web search drift over time.
 - **Environment & Rotation:** [ENV_SETUP.md](ENV_SETUP.md) · [docs/KEY_ROTATION.md](docs/KEY_ROTATION.md)
+
+---
+
+## Credits
+
+This project began as a team hackathon project. Git commit authors (`git shortlog -sn --all`, names only):
+- YashPandit09 / Yash Pandit
+- Shaunak Rane
+
+Production hardening, the retrieval-grounded pipeline, automated tests, security controls, and CI were done afterwards by the repository owner.
