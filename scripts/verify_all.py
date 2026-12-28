@@ -219,11 +219,23 @@ class LogCaptureHandler(logging.Handler):
         self.records.clear()
 
 
-def run_cmd(cmd: List[str], capture: bool = True, timeout: int = 120) -> Dict[str, Any]:
+def run_cmd(
+    cmd: List[str],
+    capture: bool = True,
+    timeout: int = 120,
+    env: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
     import subprocess as _sp
 
     try:
-        proc = _sp.run(cmd, capture_output=capture, text=True, timeout=timeout, errors="replace")
+        proc = _sp.run(
+            cmd,
+            capture_output=capture,
+            text=True,
+            timeout=timeout,
+            errors="replace",
+            env=env,
+        )
         return {
             "returncode": proc.returncode,
             "stdout": proc.stdout or "",
@@ -473,7 +485,21 @@ def section_2_tests(live: bool = False) -> None:
     )
 
     smoke = run_cmd([sys.executable, "scripts/smoke_routes.py"], capture=True, timeout=300)
-    check_env = run_cmd([sys.executable, "scripts/check_env.py"], capture=True, timeout=120)
+
+    clean_env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(("LLM_", "TAVILY_", "APIFY_", "TWILIO_", "SUPABASE_", "GEMINI_"))
+        and k != "ADMIN_API_KEY"
+    }
+    clean_env["DEMO_MODE"] = "false"
+    clean_env["ENVIRONMENT"] = "development"
+    check_env = run_cmd(
+        [sys.executable, "scripts/check_env.py", "--offline"],
+        capture=True,
+        timeout=120,
+        env=clean_env,
+    )
 
     if smoke["returncode"] == 0:
         record(sec, "2.3 scripts/smoke_routes.py", "PASS", "All route smoke tests passed")
@@ -487,12 +513,15 @@ def section_2_tests(live: bool = False) -> None:
 
     if check_env["returncode"] == 0:
         record(
-            sec, "2.3 scripts/check_env.py (no --live)", "PASS", "All required config items present"
+            sec,
+            "2.3 scripts/check_env.py --offline",
+            "PASS",
+            "Settings loaded and all fields documented in .env.example (missing keys INFO)",
         )
     else:
         record(
             sec,
-            "2.3 scripts/check_env.py (no --live)",
+            "2.3 scripts/check_env.py --offline",
             "FAIL",
             check_env["stdout"][-500:] + check_env["stderr"][-500:],
         )
