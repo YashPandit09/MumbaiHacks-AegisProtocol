@@ -1771,29 +1771,28 @@ def test_h4_eval_claims_pins_to_spec():
     # IDs are exactly 1-21
     assert seen_ids == set(range(1, 22)), f"IDs must be 1-21, got: {sorted(seen_ids)}"
 
-    # No duplicate Great Wall claims and includes at least one injection case
+    # No duplicate Great Wall claims, includes injection cases, and no overly broad acceptable list
     great_wall = [c for c in claims if "great wall" in c["claim"].lower()]
     assert len(great_wall) == 1, f"Expected 1 Great Wall claim, got {len(great_wall)}"
-    assert any(c["category"] == "injection" for c in claims), "Expected at least one injection case"
-    # Honey claim must not accept three different verdicts
-    honey = next(c for c in claims if "honey" in c["claim"].lower())
-    assert len(honey["acceptable"]) <= 2, f"Honey acceptable list too broad: {honey['acceptable']}"
+    assert len([c for c in claims if c["category"] == "injection"]) == 2
+    for c in claims:
+        assert len(c["acceptable"]) <= 2, f"Acceptable list too broad: {c}"
 
 
 def test_h4_eval_claims_tier_report_includes_failures():
-    """H4: _format_tier_report must count failed claims in denominators."""
+    """H4: source quality report includes failed claims and excludes ERROR entries."""
     from scripts.eval_claims import _format_tier_report
 
     lines = _format_tier_report(
         [
-            {"status": "PASS", "evidence": [{"tier": 1}]},
-            {"status": "FAIL", "evidence": [{"tier": 1}]},
-            {"status": "ERROR", "evidence": [{"tier": 1}]},
-            {"status": "FAIL", "evidence": [{"tier": 3}]},
+            {"status": "PASS", "grounded": True, "evidence": [{"tier": 1}]},
+            {"status": "FAIL", "grounded": False, "evidence": [{"tier": 1}]},
+            {"status": "ERROR", "grounded": False, "evidence": [{"tier": 1}]},
+            {"status": "FAIL", "grounded": False, "evidence": [{"tier": 3}]},
         ]
     )
-    assert "  tiers=[1]: 1/2 (50.0%)" in lines
-    assert "  tiers=[3]: 0/1 (0.0%)" in lines
+    assert "  tiers=[1]: 2 claims, grounded=1/2, avg_evidence=1.0" in lines
+    assert "  tiers=[3]: 1 claims, grounded=0/1, avg_evidence=1.0" in lines
 
 
 def test_h1_source_quality_subdomains_tlds_and_sorting(monkeypatch):
