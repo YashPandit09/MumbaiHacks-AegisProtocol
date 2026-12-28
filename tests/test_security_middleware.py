@@ -89,6 +89,7 @@ def test_rate_limit_side_effect_enforced(monkeypatch):
     monkeypatch.setattr(backend_main, "get_settings", lambda: s)
     monkeypatch.setattr(claims_mod, "get_settings", lambda: s)
     monkeypatch.setattr(db_mod, "get_settings", lambda: s)
+    monkeypatch.setattr(claims_mod, "process_claim", lambda claim_id: None)
     db_mod.get_supabase_client.cache_clear()
     backend_main.reset_rate_limiter()
     client = TestClient(root_app)
@@ -120,6 +121,7 @@ def test_daily_claim_quota_enforced(monkeypatch):
     monkeypatch.setattr(backend_main, "get_settings", lambda: s)
     monkeypatch.setattr(claims_mod, "get_settings", lambda: s)
     monkeypatch.setattr(db_mod, "get_settings", lambda: s)
+    monkeypatch.setattr(claims_mod, "process_claim", lambda claim_id: None)
     db_mod.get_supabase_client.cache_clear()
     backend_main.reset_rate_limiter()
     client = TestClient(root_app)
@@ -420,7 +422,15 @@ def test_public_routes_work_in_production_with_and_without_admin_key(monkeypatch
             RATE_LIMIT_SIDE_EFFECT=100,
             MAX_CLAIMS_PER_IP_PER_DAY=100,
         )
+        import backend.config as cfg_mod
+        from backend.agents import research_agent as ra_mod
+        from backend.agents import trending_agent as tr_mod
+        from backend.services import claim_pipeline as cp_mod
+        from backend.services import llm_client as llm_mod
+        from backend.services import search_client as sc_mod
+
         for mod in (
+            cfg_mod,
             auth_mod,
             backend_main,
             claims_mod,
@@ -429,6 +439,11 @@ def test_public_routes_work_in_production_with_and_without_admin_key(monkeypatch
             health_mod,
             db_mod,
             intel_mod,
+            ra_mod,
+            tr_mod,
+            cp_mod,
+            llm_mod,
+            sc_mod,
         ):
             monkeypatch.setattr(mod, "get_settings", lambda s=s: s)
         db_mod.get_supabase_client.cache_clear()

@@ -34,14 +34,21 @@ def _reset_rate_limiter_per_test():
 
 @pytest.fixture(autouse=True)
 def _block_external_network(monkeypatch):
-    """Fail any test that attempts to open an external TCP connection."""
+    """Fail any test that attempts to open an external TCP connection or DNS lookup."""
     orig_connect = socket.socket.connect
     orig_create_connection = socket.create_connection
+    orig_getaddrinfo = socket.getaddrinfo
+
+    def _is_loopback_host(host) -> bool:
+        if host is None:
+            return True
+        if isinstance(host, bytes):
+            host = host.decode("utf-8", errors="replace")
+        return str(host).strip().lower() in ("127.0.0.1", "::1", "localhost", "", "0.0.0.0")
 
     def _is_loopback(address) -> bool:
         if isinstance(address, tuple) and address:
-            host = str(address[0])
-            return host in ("127.0.0.1", "::1", "localhost", "")
+            return _is_loopback_host(address[0])
         return False
 
     def _guarded_connect(self, address):
@@ -55,8 +62,14 @@ def _block_external_network(monkeypatch):
             return orig_create_connection(address, *args, **kwargs)
         raise RuntimeError(f"Network connection blocked in tests: {address!r}")
 
+    def _guarded_getaddrinfo(host, port, *args, **kwargs):
+        if _is_loopback_host(host):
+            return orig_getaddrinfo(host, port, *args, **kwargs)
+        raise RuntimeError(f"DNS lookup blocked in tests: {host!r}:{port!r}")
+
     monkeypatch.setattr(socket.socket, "connect", _guarded_connect)
     monkeypatch.setattr(socket, "create_connection", _guarded_create_connection)
+    monkeypatch.setattr(socket, "getaddrinfo", _guarded_getaddrinfo)
 
 
 # ---------------------------------------------------------------------------

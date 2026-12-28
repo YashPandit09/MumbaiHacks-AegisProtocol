@@ -977,6 +977,7 @@ async def test_llm_long_retry_after_fails_fast_unless_allow_wait(monkeypatch, fa
         sleeps.append(seconds)
 
     monkeypatch.setattr(asyncio, "sleep", _fake_sleep)
+    monkeypatch.setattr(llm_client.time, "monotonic", lambda: 1000.0)
 
     req = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
     resp_429 = httpx.Response(429, headers={"retry-after": "60"}, request=req)
