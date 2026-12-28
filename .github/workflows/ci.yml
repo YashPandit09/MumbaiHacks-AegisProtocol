@@ -69,3 +69,29 @@ jobs:
 
       - name: Offline verification audit (verify_all)
         run: python scripts/verify_all.py --sections 1,2,3,4,6,7
+
+  docker-smoke:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Build Docker image (no push)
+        run: docker build -t aegisprotocol:ci .
+
+      - name: Container health smoke test (DEMO_MODE=true)
+        run: |
+          docker run -d --name aegis-smoke -p 127.0.0.1:8000:8000 -e DEMO_MODE=true aegisprotocol:ci
+          trap 'docker rm -f aegis-smoke >/dev/null 2>&1 || true' EXIT
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8000/api/healthz >/dev/null; then
+              echo "Container /api/healthz responded OK"
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs aegis-smoke
+          exit 1

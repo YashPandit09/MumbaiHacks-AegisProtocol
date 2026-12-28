@@ -27,6 +27,7 @@ wheels/
 venv/
 .venv/
 .venv-verify/
+.venv-ci/
 ENV/
 env/
 

@@ -28,6 +28,15 @@ def test_ci_workflow_hardening():
     assert "pytest -q" in runs
     assert "pip_audit" in runs
     assert "scripts/verify_all.py --sections 1,2,3,4,6,7" in runs
+    assert "gitleaks-baseline.json" in runs
+
+    docker_job = data["jobs"]["docker-smoke"]
+    assert docker_job["permissions"] == {"contents": "read"}
+    docker_runs = "\n".join(str(s.get("run", "")) for s in docker_job["steps"])
+    assert "docker build" in docker_runs
+    assert "DEMO_MODE=true" in docker_runs
+    assert "/api/healthz" in docker_runs
+    assert "docker push" not in docker_runs
 
 
 def test_dependabot_config():
