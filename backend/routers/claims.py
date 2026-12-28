@@ -8,10 +8,9 @@ Endpoints (mounted under /api, no /api prefix here):
 
 import logging
 from typing import Optional
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, HTTPException
 from pydantic import BaseModel
 
-from backend.auth import require_admin_if_configured
 from backend.config import get_settings
 from backend.agents.claim_ingestion_agent import ClaimIngestionAgent
 from backend.db import database as db
@@ -24,12 +23,14 @@ router = APIRouter(tags=["claims"])
 
 class ClaimSubmitRequest(BaseModel):
     """Request model for submitting a claim."""
+
     claim_text: str
     source_url: Optional[str] = None
 
 
 class ClaimSubmitResponse(BaseModel):
     """Response model for claim submission."""
+
     claim_id: str
     status: str
     is_new: bool
@@ -52,7 +53,6 @@ def get_claim_ingestion_agent():
 @router.post(
     "/claims/submit",
     response_model=ClaimSubmitResponse,
-    dependencies=[Depends(require_admin_if_configured)],
 )
 async def submit_claim(request: ClaimSubmitRequest, background_tasks: BackgroundTasks):
     """Submit a claim for fact-checking.
@@ -107,8 +107,8 @@ async def submit_claim(request: ClaimSubmitRequest, background_tasks: Background
         if existing_claim:
             logger.info(f"[API] Claim already exists with ID: {existing_claim['id']}")
             return ClaimSubmitResponse(
-                claim_id=str(existing_claim['id']),
-                status=existing_claim['status'],
+                claim_id=str(existing_claim["id"]),
+                status=existing_claim["status"],
                 is_new=False,
             )
 
@@ -120,7 +120,7 @@ async def submit_claim(request: ClaimSubmitRequest, background_tasks: Background
             normalized_text=normalized_text,
         )
 
-        claim_id = str(inserted_claim['id'])
+        claim_id = str(inserted_claim["id"])
         logger.info(f"[API] New claim inserted with ID: {claim_id}")
 
         # Trigger background processing
@@ -194,9 +194,12 @@ async def list_all_claims(limit: int = 50, offset: int = 0):
         if sb is None:
             logger.warning("[API] Supabase not configured, returning empty list")
             return {"total_claims": 0, "limit": limit, "offset": offset, "claims": []}
-        response = sb.table("claims").select(
-            "id, claim_text, status, verdict, created_at"
-        ).range(offset, offset + limit - 1).execute()
+        response = (
+            sb.table("claims")
+            .select("id, claim_text, status, verdict, created_at")
+            .range(offset, offset + limit - 1)
+            .execute()
+        )
 
         claims_list = response.data if response.data else []
 

@@ -21,7 +21,36 @@
 - `GET /personal-watch-agent` → Personal Watch Agent (Coming Soon / Placeholder)
 
 ### Static Assets
-- [StaticFiles mount at /static — not an OpenAPI route]
+- `GET /static/*` → All frontend files (CSS, JS, images)
+
+---
+
+## Route Access Policy (Public vs Admin)
+
+Admin-only routes use the central `backend.auth.require_admin` dependency
+(`X-API-Key` header, constant-time compare; `Authorization: Bearer <key>` also accepted).
+In `ENVIRONMENT=production` (non-demo) with `ADMIN_API_KEY` unset, admin routes return
+HTTP 503 (`code="admin_not_configured"`) while public routes keep working.
+In development, admin routes stay open.
+
+| Method | Path | Access | Header | Rate-Limit Tier | Side Effects |
+|---|---|---|---|---|---|
+| `GET` | `/api/healthz` | Public | — | Exempt | None |
+| `GET` | `/api/readyz` | Public | — | Exempt | Config status only |
+| `GET` | `/api/claims` | Public | — | Default | DB read |
+| `GET` | `/api/claims/{claim_id}` | Public | — | Default | DB read |
+| `POST` | `/api/claims/submit` | Public | — | Side-effect + daily IP quota | LLM, search, DB write |
+| `GET` | `/api/dashboard/claims` | Public | — | Default | Local sample read |
+| `GET` | `/api/dashboard/debug` | Public | — | Default | Local sample read |
+| `POST` | `/api/explain-claim` | Public | — | Side-effect | LLM, search |
+| `GET` | `/api/trending-news` | Public | — | Default | RSS fetch |
+| `POST` | `/api/trending/scan` | Public (news/box-office); Admin if `instagram_url`/`instagram`/`hashtag` | `X-API-Key` (when Apify identifiers set) | Side-effect | RSS, LLM; Apify if requested |
+| `POST` | `/api/scout/analyze` | Public | — | Side-effect | yfinance, RSS, LLM (`DEMO.NS` offline) |
+| `POST` | `/api/defense/generate` | Public | — | Side-effect | LLM |
+| `GET` | `/api/war-room/signals` | Public | — | Default | DB read |
+| `GET` | `/api/feed/live` | Public | — | Default | DB read |
+| `POST` | `/api/deploy-response` | Admin | `X-API-Key` | Side-effect | yfinance, DB write |
+| `POST` | `/api/personal/scan` | Admin | `X-API-Key` | Side-effect | Search, Apify, LLM, Twilio alerts |
 
 ---
 
@@ -101,13 +130,9 @@ SUPABASE_SERVICE_ROLE_KEY=your_key
 
 | HTTP Status | `detail.code` | Meaning |
 |---|---|---|
-| `401` | `unauthorized` | Invalid or missing `X-API-Key` / `Authorization: Bearer` when `ADMIN_API_KEY` is configured |
-| `413` | `payload_too_large` | Request body exceeds `MAX_REQUEST_BODY_BYTES` (1 MiB) |
 | `422` | `claim_too_long` | Claim text exceeds `MAX_CLAIM_CHARS` |
-| `429` | `rate_limited` | Per-IP sliding-window API rate limit exceeded (`Retry-After` set) |
 | `429` | `llm_rate_limited` | LLM provider rate limited after retries |
 | `502` | `llm_response_error` | LLM returned invalid JSON or unusable response after repair retry |
-| `503` | `admin_key_missing` | `ENVIRONMENT=production` (non-demo) requires `ADMIN_API_KEY` on mutating endpoints |
 | `503` | `llm_not_configured` | `LLM_API_KEY` is missing/placeholder and `DEMO_MODE=false` |
 | `503` | `llm_auth_failed` | `LLM_API_KEY` was rejected (HTTP 401/403) by the LLM provider |
 | `504` | `llm_timeout` | LLM provider timed out after retries |

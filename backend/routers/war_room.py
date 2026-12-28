@@ -11,7 +11,7 @@ from typing import Dict
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from backend.auth import require_admin_if_configured
+from backend.auth import require_admin
 from backend.db import database as db
 from backend.agents.scout_agent import ScoutAgent
 
@@ -77,7 +77,7 @@ async def get_live_feed(limit: int = 10):
         raise HTTPException(status_code=500, detail=f"Error fetching live feed: {str(e)}")
 
 
-@router.post("/deploy-response", dependencies=[Depends(require_admin_if_configured)])
+@router.post("/deploy-response", dependencies=[Depends(require_admin)])
 async def deploy_response(request: DeployResponseRequest):
     """Deploy a crisis response for a verified threat."""
     logger.info(

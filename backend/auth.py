@@ -1,10 +1,11 @@
-"""Optional ADMIN_API_KEY authentication for mutating/expensive API routes.
+"""ADMIN_API_KEY authentication for admin-only API routes.
 
 Behavior:
   * If ADMIN_API_KEY is configured (non-placeholder): require a matching
-    ``X-API-Key`` header or ``Authorization: Bearer <key>`` token (401 otherwise).
+    ``X-API-Key`` header (canonical; ``Authorization: Bearer <key>`` is also
+    accepted for compatibility), compared in constant time (401 otherwise).
   * If ADMIN_API_KEY is unset and ENVIRONMENT == "production" (and DEMO_MODE
-    is false): fail closed with HTTP 503.
+    is false): fail closed with HTTP 503 (``code="admin_not_configured"``).
   * In local development, tests, and DEMO_MODE without ADMIN_API_KEY: allow.
 """
 
@@ -25,8 +26,8 @@ def _extract_api_key(request: Request) -> str:
     return ""
 
 
-async def require_admin_if_configured(request: Request) -> None:
-    """FastAPI dependency guarding mutating/costly API endpoints."""
+async def require_admin(request: Request) -> None:
+    """Central FastAPI dependency guarding admin-only API endpoints."""
     settings = get_settings()
     if settings.has_admin_key:
         expected = settings.ADMIN_API_KEY.get_secret_value()
@@ -46,6 +47,6 @@ async def require_admin_if_configured(request: Request) -> None:
             status_code=503,
             detail={
                 "error": "ADMIN_API_KEY must be configured in production.",
-                "code": "admin_key_missing",
+                "code": "admin_not_configured",
             },
         )

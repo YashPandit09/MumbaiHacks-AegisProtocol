@@ -1,4 +1,17 @@
         let currentAsset = 'Deepika Padukone';
+        // Kept strictly in memory (never stored in web storage, cookies, or URLs).
+        let adminKeyMemory = '';
+
+        function getAdminKey() {
+            const input = document.getElementById('adminApiKey');
+            if (input) adminKeyMemory = input.value.trim();
+            return adminKeyMemory;
+        }
+
+        function setAdminStatus(msg) {
+            const el = document.getElementById('adminActionStatus');
+            if (el) el.textContent = msg;
+        }
 
         async function selectAsset(name) {
             currentAsset = name;
@@ -16,19 +29,38 @@
             feed.replaceChildren();
             loader.classList.remove('hidden');
 
+            const key = getAdminKey();
+            const headers = { 'Content-Type': 'application/json' };
+            const identifiers = { box_office: true };
+            // Apify-backed social scraping is admin-only; public scans stay news/box-office only.
+            if (key) {
+                headers['X-API-Key'] = key;
+                identifiers.instagram_url = 'https://www.instagram.com/viralbhayani/';
+                identifiers.hashtag = '#' + currentAsset.replace(/\s+/g, '');
+            }
+
             try {
                 const response = await fetch('/api/trending/scan', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers,
                     body: JSON.stringify({
                         asset_name: currentAsset,
-                        identifiers: {
-                            instagram_url: 'https://www.instagram.com/viralbhayani/',
-                            hashtag: '#' + currentAsset.replace(/\s+/g, ''),
-                            box_office: true
-                        }
+                        identifiers
                     })
                 });
+                if (response.status === 401) {
+                    setAdminStatus('Admin key required for Apify social scraping (401).');
+                    return;
+                }
+                if (response.status === 503) {
+                    const errData = await response.json().catch(() => ({}));
+                    if (errData?.detail?.code === 'admin_not_configured') {
+                        setAdminStatus('Admin key required: ADMIN_API_KEY is not configured on this server (503).');
+                        return;
+                    }
+                    setAdminStatus(errData?.detail?.error || 'Service unavailable (503).');
+                    return;
+                }
                 const data = await response.json();
                 renderFeed(data);
             } catch (e) {
@@ -39,6 +71,49 @@
                 feed.appendChild(errDiv);
             } finally {
                 loader.classList.add('hidden');
+            }
+        }
+
+        async function deployWarRoomResponse(event) {
+            event.preventDefault();
+            const eventId = parseInt(document.getElementById('deployEventId')?.value || '', 10);
+            const responseType = document.getElementById('deployType')?.value || 'official_denial';
+            if (!Number.isFinite(eventId) || eventId < 1) {
+                setAdminStatus('Enter a valid numeric event ID.');
+                return;
+            }
+            const headers = { 'Content-Type': 'application/json' };
+            const key = getAdminKey();
+            if (key) headers['X-API-Key'] = key;
+
+            setAdminStatus('Deploying response...');
+            try {
+                const res = await fetch('/api/deploy-response', {
+                    method: 'POST',
+                    headers,
+                    body: JSON.stringify({ event_id: eventId, response_type: responseType }),
+                });
+                if (res.status === 401) {
+                    setAdminStatus('Admin key required: enter a valid X-API-Key to deploy (401).');
+                    return;
+                }
+                if (res.status === 503) {
+                    const errData = await res.json().catch(() => ({}));
+                    if (errData?.detail?.code === 'admin_not_configured') {
+                        setAdminStatus('Admin key required: ADMIN_API_KEY is not configured on this server (503).');
+                        return;
+                    }
+                    setAdminStatus(errData?.detail?.error || 'Service unavailable (503).');
+                    return;
+                }
+                if (!res.ok) {
+                    setAdminStatus('Deploy failed (HTTP ' + res.status + ').');
+                    return;
+                }
+                const data = await res.json();
+                setAdminStatus('Response deployed: ' + String(data.response_type || responseType) + ' (event ' + String(data.event_id || eventId) + ').');
+            } catch (e) {
+                setAdminStatus('Deploy request failed: ' + String(e.message || e));
             }
         }
 
@@ -102,5 +177,9 @@
         });
         document.getElementById('addAssetBtn').addEventListener('click', showAddAssetModal);
         document.getElementById('refreshFeedBtn').addEventListener('click', refreshFeed);
+        const deployForm = document.getElementById('deployResponseForm');
+        if (deployForm) deployForm.addEventListener('submit', deployWarRoomResponse);
+        const adminKeyInput = document.getElementById('adminApiKey');
+        if (adminKeyInput) adminKeyInput.addEventListener('input', () => { adminKeyMemory = adminKeyInput.value.trim(); });
 
         refreshFeed();

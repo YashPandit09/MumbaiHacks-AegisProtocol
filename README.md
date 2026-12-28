@@ -144,7 +144,14 @@ Edit `.env` (gitignored — never commit real keys; see [docs/KEY_ROTATION.md](d
 | `TRUSTED_PROXY_COUNT` | Reverse-proxy hops trusted for `X-Forwarded-For` (`0` = ignore header) | No | Default `0` |
 | `LLM_DAILY_CALL_BUDGET` | Process-wide UTC-day LLM call cap (`503 llm_budget_exhausted`, `0` = off) | No | Default `0` |
 | `DEMO_MODE` | Synthetic/labeled demo responses | No | `true` \| `false` |
-| `ADMIN_API_KEY` | Protects mutating API routes (`X-API-Key` or `Bearer`); mandatory in production | No (required when `ENVIRONMENT=production`) | `openssl rand -hex 32` |
+| `ADMIN_API_KEY` | Protects admin-only routes (`X-API-Key` canonical header; `Bearer` accepted); fails closed (`503 admin_not_configured`) in production | No (required for admin routes when `ENVIRONMENT=production`) | `openssl rand -hex 32` |
+
+### Route Access Policy (Public vs Admin)
+
+| Access | Routes | Protections |
+|---|---|---|
+| **Public** | `GET /api/healthz`, `GET /api/readyz`, `GET /api/claims*`, `GET /api/dashboard/*`, `GET /api/trending-news`, `GET /api/war-room/signals`, `GET /api/feed/live`, `POST /api/claims/submit`, `POST /api/explain-claim`, `POST /api/trending/scan` *(news/box-office only)*, `POST /api/scout/analyze`, `POST /api/defense/generate` | Rate-limited (`RATE_LIMIT_DEFAULT` / `RATE_LIMIT_SIDE_EFFECT`), daily per-IP claim quota (`MAX_CLAIMS_PER_IP_PER_DAY`), UTC LLM budget (`LLM_DAILY_CALL_BUDGET`) |
+| **Admin-Only** | `POST /api/deploy-response`, `POST /api/personal/scan`, and `POST /api/trending/scan` when Apify identifiers (`instagram_url`, `instagram`, `hashtag`) are passed | `X-API-Key` constant-time match against `ADMIN_API_KEY` (`401` on missing/wrong key; `503 {"code":"admin_not_configured"}` in production when unset; open in development). Full table: [ENDPOINTS_MAP.md](ENDPOINTS_MAP.md). |
 
 #### Using Another OpenAI-Compatible Provider
 `backend/services/llm_client.py` uses `AsyncOpenAI`, so you can switch away from Groq by overriding three env vars in `.env`:

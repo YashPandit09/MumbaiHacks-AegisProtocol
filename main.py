@@ -92,6 +92,15 @@ async def lifespan(app: FastAPI):
 
     logger.info("=" * 60)
     logger.info("[Aegis] Application starting")
+    settings = get_settings()
+    if (
+        settings.ENVIRONMENT == "production"
+        and not settings.DEMO_MODE
+        and not settings.has_admin_key
+    ):
+        logger.warning(
+            "[Aegis] ADMIN_API_KEY is not configured in production; admin-only routes will return HTTP 503."
+        )
     yield
 
     logger.info("=" * 60)
@@ -113,7 +122,7 @@ app.add_middleware(
     allow_origins=_get_allowed_origins(),
     allow_credentials=False,
     allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=["Content-Type", "Authorization", "X-Request-ID"],
+    allow_headers=["Content-Type", "Authorization", "X-API-Key", "X-Request-ID"],
     max_age=600,
 )
 app.add_middleware(

@@ -18,15 +18,13 @@ def collect_routes(app_instance, prefix=""):
     for path, methods in paths.items():
         for method, details in methods.items():
             if method in ("get", "post", "put", "delete", "patch", "options", "head"):
-                summary = (
-                    details.get("summary")
-                    or details.get("description")
-                    or ""
-                )
+                summary = details.get("summary") or details.get("description") or ""
                 tags = details.get("tags", [])
                 tag_str = ",".join(tags) if tags else ""
                 full_path = prefix + path if prefix else path
-                routes.append((method.upper(), full_path, tag_str, summary.strip().replace("\n", " ")[:80]))
+                routes.append(
+                    (method.upper(), full_path, tag_str, summary.strip().replace("\n", " ")[:80])
+                )
     return routes
 
 
@@ -65,6 +63,71 @@ lines.append("- `GET /personal-watch-agent` → Personal Watch Agent (Coming Soo
 lines.append("")
 lines.append("### Static Assets")
 lines.append("- `GET /static/*` → All frontend files (CSS, JS, images)")
+lines.append("")
+lines.append("---")
+lines.append("")
+lines.append("## Route Access Policy (Public vs Admin)")
+lines.append("")
+lines.append("Admin-only routes use the central `backend.auth.require_admin` dependency")
+lines.append(
+    "(`X-API-Key` header, constant-time compare; `Authorization: Bearer <key>` also accepted)."
+)
+lines.append(
+    "In `ENVIRONMENT=production` (non-demo) with `ADMIN_API_KEY` unset, admin routes return"
+)
+lines.append('HTTP 503 (`code="admin_not_configured"`) while public routes keep working.')
+lines.append("In development, admin routes stay open.")
+lines.append("")
+lines.append("| Method | Path | Access | Header | Rate-Limit Tier | Side Effects |")
+lines.append("|---|---|---|---|---|---|")
+_POLICY_ROWS = [
+    ("GET", "/api/healthz", "Public", "—", "Exempt", "None"),
+    ("GET", "/api/readyz", "Public", "—", "Exempt", "Config status only"),
+    ("GET", "/api/claims", "Public", "—", "Default", "DB read"),
+    ("GET", "/api/claims/{claim_id}", "Public", "—", "Default", "DB read"),
+    (
+        "POST",
+        "/api/claims/submit",
+        "Public",
+        "—",
+        "Side-effect + daily IP quota",
+        "LLM, search, DB write",
+    ),
+    ("GET", "/api/dashboard/claims", "Public", "—", "Default", "Local sample read"),
+    ("GET", "/api/dashboard/debug", "Public", "—", "Default", "Local sample read"),
+    ("POST", "/api/explain-claim", "Public", "—", "Side-effect", "LLM, search"),
+    ("GET", "/api/trending-news", "Public", "—", "Default", "RSS fetch"),
+    (
+        "POST",
+        "/api/trending/scan",
+        "Public (news/box-office); Admin if `instagram_url`/`instagram`/`hashtag`",
+        "`X-API-Key` (when Apify identifiers set)",
+        "Side-effect",
+        "RSS, LLM; Apify if requested",
+    ),
+    (
+        "POST",
+        "/api/scout/analyze",
+        "Public",
+        "—",
+        "Side-effect",
+        "yfinance, RSS, LLM (`DEMO.NS` offline)",
+    ),
+    ("POST", "/api/defense/generate", "Public", "—", "Side-effect", "LLM"),
+    ("GET", "/api/war-room/signals", "Public", "—", "Default", "DB read"),
+    ("GET", "/api/feed/live", "Public", "—", "Default", "DB read"),
+    ("POST", "/api/deploy-response", "Admin", "`X-API-Key`", "Side-effect", "yfinance, DB write"),
+    (
+        "POST",
+        "/api/personal/scan",
+        "Admin",
+        "`X-API-Key`",
+        "Side-effect",
+        "Search, Apify, LLM, Twilio alerts",
+    ),
+]
+for method, path, access, header, tier, fx in _POLICY_ROWS:
+    lines.append(f"| `{method}` | `{path}` | {access} | {header} | {tier} | {fx} |")
 lines.append("")
 lines.append("---")
 lines.append("")
@@ -141,9 +204,15 @@ lines.append("| HTTP Status | `detail.code` | Meaning |")
 lines.append("|---|---|---|")
 lines.append("| `422` | `claim_too_long` | Claim text exceeds `MAX_CLAIM_CHARS` |")
 lines.append("| `429` | `llm_rate_limited` | LLM provider rate limited after retries |")
-lines.append("| `502` | `llm_response_error` | LLM returned invalid JSON or unusable response after repair retry |")
-lines.append("| `503` | `llm_not_configured` | `LLM_API_KEY` is missing/placeholder and `DEMO_MODE=false` |")
-lines.append("| `503` | `llm_auth_failed` | `LLM_API_KEY` was rejected (HTTP 401/403) by the LLM provider |")
+lines.append(
+    "| `502` | `llm_response_error` | LLM returned invalid JSON or unusable response after repair retry |"
+)
+lines.append(
+    "| `503` | `llm_not_configured` | `LLM_API_KEY` is missing/placeholder and `DEMO_MODE=false` |"
+)
+lines.append(
+    "| `503` | `llm_auth_failed` | `LLM_API_KEY` was rejected (HTTP 401/403) by the LLM provider |"
+)
 lines.append("| `504` | `llm_timeout` | LLM provider timed out after retries |")
 lines.append("")
 lines.append("---")

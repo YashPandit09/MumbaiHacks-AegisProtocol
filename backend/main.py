@@ -181,6 +181,14 @@ async def lifespan(app: FastAPI):
         # that do not propagate to the root handler.
         logging.getLogger().addFilter(RequestIdFilter())
         logger.info("[Aegis] Config: %s", settings.safe_summary())
+        if (
+            settings.ENVIRONMENT == "production"
+            and not settings.DEMO_MODE
+            and not settings.has_admin_key
+        ):
+            logger.warning(
+                "[Aegis] ADMIN_API_KEY is not configured in production; admin-only routes will return HTTP 503."
+            )
     except Exception as e:
         logger.warning("[Aegis] Could not load config summary: %s", e)
 

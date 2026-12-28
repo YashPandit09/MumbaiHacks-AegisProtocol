@@ -302,7 +302,7 @@ def test_frontend_external_scripts_have_sri():
 
 
 def test_admin_api_key_enforced_when_configured(monkeypatch):
-    """When ADMIN_API_KEY is set, mutating routes require X-API-Key or Bearer token."""
+    """When ADMIN_API_KEY is set, admin-only routes require X-API-Key or Bearer token."""
     from backend import auth as auth_mod
     from backend.config import Settings
 
@@ -315,41 +315,50 @@ def test_admin_api_key_enforced_when_configured(monkeypatch):
     backend_main.reset_rate_limiter()
     client = TestClient(root_app)
 
-    # Missing key -> 401
-    r_missing = client.post("/api/claims/submit", json={"claim_text": "hello"})
+    # Admin route: missing key -> 401
+    r_missing = client.post(
+        "/api/deploy-response", json={"event_id": 1, "response_type": "ceo_alert"}
+    )
     assert r_missing.status_code == 401
     assert r_missing.json()["detail"]["code"] == "unauthorized"
 
-    # Wrong key -> 401
+    # Admin route: wrong key -> 401
     r_wrong = client.post(
-        "/api/claims/submit",
-        json={"claim_text": "hello"},
+        "/api/deploy-response",
+        json={"event_id": 1, "response_type": "ceo_alert"},
         headers={"X-API-Key": "wrong-key"},
     )
     assert r_wrong.status_code == 401
 
     # Valid X-API-Key -> passes auth (not 401)
     r_hdr = client.post(
-        "/api/claims/submit",
-        json={"claim_text": "hello"},
+        "/api/deploy-response",
+        json={"event_id": 1, "response_type": "ceo_alert"},
         headers={"X-API-Key": "test-admin-secret-key-123456"},
     )
     assert r_hdr.status_code != 401
 
     # Valid Authorization: Bearer -> passes auth (not 401)
     r_bearer = client.post(
-        "/api/claims/submit",
-        json={"claim_text": "hello"},
+        "/api/deploy-response",
+        json={"event_id": 1, "response_type": "ceo_alert"},
         headers={"Authorization": "Bearer test-admin-secret-key-123456"},
     )
     assert r_bearer.status_code != 401
+
+    # Apify-backed trending scan is admin-only
+    r_apify_missing = client.post(
+        "/api/trending/scan",
+        json={"asset_name": "Test", "identifiers": {"hashtag": "#test"}},
+    )
+    assert r_apify_missing.status_code == 401
 
     # Health endpoint stays exempt
     assert client.get("/api/healthz").status_code == 200
 
 
 def test_admin_api_key_fails_closed_in_production(monkeypatch):
-    """ENVIRONMENT=production (non-demo) without ADMIN_API_KEY returns HTTP 503."""
+    """ENVIRONMENT=production (non-demo) without ADMIN_API_KEY fails closed on admin routes."""
     from backend import auth as auth_mod
     from backend.config import Settings
 
@@ -358,9 +367,137 @@ def test_admin_api_key_fails_closed_in_production(monkeypatch):
     backend_main.reset_rate_limiter()
     client = TestClient(root_app)
 
-    resp = client.post("/api/defense/generate", json={"rumor_text": "test"})
-    assert resp.status_code == 503
-    assert resp.json()["detail"]["code"] == "admin_key_missing"
+    for path, payload in (
+        ("/api/deploy-response", {"event_id": 1, "response_type": "official_denial"}),
+        ("/api/personal/scan", {"name": "Test VIP"}),
+        (
+            "/api/trending/scan",
+            {"asset_name": "Test", "identifiers": {"instagram_url": "https://instagram.com/x"}},
+        ),
+    ):
+        resp = client.post(path, json=payload)
+        assert resp.status_code == 503, f"{path} returned {resp.status_code}"
+        assert resp.json()["detail"]["code"] == "admin_not_configured"
+
+
+def test_public_routes_work_in_production_with_and_without_admin_key(monkeypatch):
+    """Public demo routes remain accessible in production regardless of ADMIN_API_KEY."""
+    from backend import auth as auth_mod
+    from backend.agents.trending_agent import TrendingAgent
+    from backend.config import Settings
+    from backend.db import database as db_mod
+    from backend.routers import agents as agents_mod
+    from backend.routers import claims as claims_mod
+    from backend.routers import dashboard as dashboard_mod
+    from backend.routers import health as health_mod
+    from backend.services import intelligence as intel_mod
+
+    monkeypatch.setattr(
+        TrendingAgent,
+        "fetch_news",
+        lambda self, kw, limit=5: [
+            {
+                "title": f"News {kw}",
+                "link": "https://news.example/1",
+                "published": "",
+                "source": "Ex",
+            }
+        ],
+    )
+    monkeypatch.setattr(
+        claims_mod,
+        "process_claim",
+        lambda claim_id: None,
+    )
+
+    for admin_key in (None, "test-prod-admin-key-987654321"):
+        s = Settings(
+            _env_file=None,
+            ENVIRONMENT="production",
+            DEMO_MODE=True,
+            ADMIN_API_KEY=admin_key,
+            RATE_LIMIT_DEFAULT=100,
+            RATE_LIMIT_SIDE_EFFECT=100,
+            MAX_CLAIMS_PER_IP_PER_DAY=100,
+        )
+        for mod in (
+            auth_mod,
+            backend_main,
+            claims_mod,
+            dashboard_mod,
+            agents_mod,
+            health_mod,
+            db_mod,
+            intel_mod,
+        ):
+            monkeypatch.setattr(mod, "get_settings", lambda s=s: s)
+        db_mod.get_supabase_client.cache_clear()
+        backend_main.reset_rate_limiter()
+        client = TestClient(root_app)
+
+        for method, path, body in (
+            ("GET", "/api/healthz", None),
+            ("GET", "/api/readyz", None),
+            ("GET", "/api/claims", None),
+            ("GET", "/api/dashboard/claims", None),
+            ("GET", "/api/trending-news", None),
+            ("POST", "/api/claims/submit", {"claim_text": "Public prod check"}),
+            ("POST", "/api/explain-claim", {"claim": "Test claim", "verdict": "False"}),
+            ("POST", "/api/trending/scan", {"asset_name": "Test"}),
+            ("POST", "/api/scout/analyze", {"ticker": "DEMO.NS"}),
+            ("POST", "/api/defense/generate", {"rumor_text": "Test rumor"}),
+        ):
+            resp = client.get(path) if method == "GET" else client.post(path, json=body)
+            assert resp.status_code != 401, (
+                f"{method} {path} unexpectedly returned 401 (admin_key={bool(admin_key)})"
+            )
+            detail = (
+                resp.json().get("detail")
+                if resp.headers.get("content-type", "").startswith("application/json")
+                and isinstance(resp.json(), dict)
+                else None
+            )
+            if isinstance(detail, dict):
+                assert detail.get("code") != "admin_not_configured", (
+                    f"{method} {path} failed closed"
+                )
+
+
+def test_startup_warns_when_admin_key_missing_in_production(monkeypatch, caplog):
+    """Lifespan logs a clear warning when production starts without ADMIN_API_KEY."""
+    import main as root_main_mod
+    from backend.config import Settings
+
+    s = Settings(_env_file=None, ENVIRONMENT="production", DEMO_MODE=False, ADMIN_API_KEY=None)
+    monkeypatch.setattr(root_main_mod, "get_settings", lambda: s)
+    monkeypatch.setattr(backend_main, "get_settings", lambda: s)
+    with caplog.at_level("WARNING"):
+        with TestClient(root_app):
+            pass
+    assert any(
+        "ADMIN_API_KEY is not configured in production" in rec.getMessage()
+        for rec in caplog.records
+    )
+
+
+def test_frontend_admin_key_never_persisted():
+    """Frontend JS handling admin keys must keep them strictly in memory."""
+    checked = 0
+    for js_file in sorted(FRONTEND_DIR.glob("*.js")):
+        text = js_file.read_text(encoding="utf-8", errors="ignore")
+        if "adminApiKey" in text or "X-API-Key" in text:
+            checked += 1
+            for forbidden in (
+                "localStorage",
+                "sessionStorage",
+                "document.cookie",
+                "URLSearchParams",
+                "location.search",
+            ):
+                assert forbidden not in text, (
+                    f"{js_file.name} must not persist admin key via {forbidden}"
+                )
+    assert checked >= 2, f"Expected >=2 admin-aware frontend JS files, found {checked}"
 
 
 def test_dashboard_claims_verdicts_normalized():

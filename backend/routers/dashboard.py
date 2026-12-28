@@ -10,10 +10,9 @@ import hashlib
 import logging
 import uuid
 from typing import Dict
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse
 
-from backend.auth import require_admin_if_configured
 from backend.config import get_settings
 from backend.services.dashboard_loader import (
     load_random_dashboard_claims,
@@ -71,7 +70,7 @@ async def get_dashboard_claims(fresh: bool = False):
             "\n".join([r["claim"] for r in results]).encode("utf-8", errors="ignore")
         ).hexdigest()
 
-        safe_first_claim = first_claim[:80].encode('ascii', 'replace').decode('ascii')
+        safe_first_claim = first_claim[:80].encode("ascii", "replace").decode("ascii")
         logger.info(f"[API] SampleId={sample_id} First='{safe_first_claim}' Checksum={checksum}")
 
         headers = {
@@ -79,7 +78,7 @@ async def get_dashboard_claims(fresh: bool = False):
             "Pragma": "no-cache",
             "X-Dashboard-Source": "rotating",
             "X-Sample-Id": sample_id,
-            "X-First-Claim": first_claim[:120].encode('ascii', 'replace').decode('ascii'),
+            "X-First-Claim": first_claim[:120].encode("ascii", "replace").decode("ascii"),
             "X-Claims-Checksum": checksum,
         }
         return JSONResponse(content=results, headers=headers)
@@ -118,7 +117,7 @@ async def dashboard_debug():
         raise HTTPException(status_code=500, detail="Dashboard debug failed")
 
 
-@router.post("/explain-claim", dependencies=[Depends(require_admin_if_configured)])
+@router.post("/explain-claim")
 async def explain_claim(request: Dict):
     """Generate AI explanation for a claim (used by dashboard 'Show Evidence')."""
     claim_text = request.get("claim", "")

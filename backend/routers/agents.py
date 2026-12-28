@@ -12,10 +12,10 @@ import logging
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from typing import Dict, List, Optional
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from backend.auth import require_admin_if_configured
+from backend.auth import require_admin
 from backend.config import get_settings
 from backend.agents.scout_agent import (
     ScoutAgent,
@@ -36,17 +36,20 @@ router = APIRouter(tags=["agents"])
 
 class TrendingScanRequest(BaseModel):
     """Request body for the Trending Agent scan endpoint."""
+
     asset_name: str
     identifiers: Optional[Dict] = None
 
 
 class ScoutAnalyzeRequest(BaseModel):
     """Request body for Scout stock analysis."""
+
     ticker: str
 
 
 class ScoutStats(BaseModel):
     """Volatility statistics for a scout analysis."""
+
     z_score: float
     volatility_status: str
     mean: float
@@ -55,6 +58,7 @@ class ScoutStats(BaseModel):
 
 class ScoutPrediction(BaseModel):
     """Price prediction for a scout analysis."""
+
     projected_price_1hr: float
     projected_loss: float
     trend: str
@@ -63,6 +67,7 @@ class ScoutPrediction(BaseModel):
 
 class ScoutArticle(BaseModel):
     """A single news article in a scout analysis."""
+
     title: str
     source: str
     time: str
@@ -75,6 +80,7 @@ class ScoutAnalyzeResponse(BaseModel):
     the same keys: ticker, company_name, current_price,
     market_data_available, stats, prediction, articles, demo, source, status.
     """
+
     ticker: str
     company_name: Optional[str] = None
     current_price: Optional[float] = None
@@ -90,23 +96,36 @@ class ScoutAnalyzeResponse(BaseModel):
 
 class DefenseRequest(BaseModel):
     """Request body for generating a defense statement."""
+
     rumor_text: str
 
 
 class PersonalScanRequest(BaseModel):
     """Request model for Personal Watch scan."""
+
     name: str
     official_handles: Optional[Dict[str, str]] = None
     phone_number: Optional[str] = None
 
 
-@router.post("/trending/scan", dependencies=[Depends(require_admin_if_configured)])
-async def trending_scan(request: TrendingScanRequest):
+_APIFY_IDENTIFIER_KEYS = ("instagram_url", "instagram", "hashtag")
+
+
+def _requests_apify(identifiers: Optional[Dict]) -> bool:
+    return bool(identifiers and any(identifiers.get(k) for k in _APIFY_IDENTIFIER_KEYS))
+
+
+@router.post("/trending/scan")
+async def trending_scan(request: TrendingScanRequest, http_request: Request):
     """Trigger the Bollywood Trending Agent ingestion pass.
 
-    Returns raw paparazzi + news data + critical alerts.
+    Public for news/box-office scans (rate-limited). Passing Apify-backed
+    identifiers (instagram_url, instagram, hashtag) requires admin auth.
     """
     logger.info(f"[API] POST /trending/scan - asset={request.asset_name}")
+
+    if _requests_apify(request.identifiers):
+        await require_admin(http_request)
 
     # Fail safely if LLM is not configured and we are not in demo mode
     settings = get_settings()
@@ -188,24 +207,26 @@ async def get_trending_news():
         all_articles = filtered_articles
 
         # Remove duplicates based on title
-        unique_articles = {article['title']: article for article in all_articles}.values()
+        unique_articles = {article["title"]: article for article in all_articles}.values()
 
         # Sort by publication time (newest first) and take top 4
         sorted_articles = sorted(
             unique_articles,
-            key=lambda x: x.get('published', ''),
+            key=lambda x: x.get("published", ""),
             reverse=True,
         )[:4]
 
         # Format for frontend
         news_items = []
         for article in sorted_articles:
-            news_items.append({
-                'title': article.get('title', 'No title'),
-                'link': article.get('link', '#'),
-                'time': article.get('age_minutes', 0),
-                'source': 'Market News',
-            })
+            news_items.append(
+                {
+                    "title": article.get("title", "No title"),
+                    "link": article.get("link", "#"),
+                    "time": article.get("age_minutes", 0),
+                    "source": "Market News",
+                }
+            )
 
         logger.info(f"[API] Returning {len(news_items)} trending news articles")
         return {"items": news_items, "count": len(news_items)}
@@ -218,7 +239,6 @@ async def get_trending_news():
 @router.post(
     "/scout/analyze",
     response_model=ScoutAnalyzeResponse,
-    dependencies=[Depends(require_admin_if_configured)],
 )
 async def analyze_stock_live(request: ScoutAnalyzeRequest):
     """Analyze any stock with real-time data and news.
@@ -241,9 +261,7 @@ async def analyze_stock_live(request: ScoutAnalyzeRequest):
         # For DEMO.NS or DEMO_MODE, process_task returns synthetic data
         # with NO network calls.
         logger.info(f"Fetching stock data for {request.ticker}")
-        stock_data = await scout.process_task(
-            {"ticker": request.ticker}
-        )
+        stock_data = await scout.process_task({"ticker": request.ticker})
 
         # Company name: for demo mode / DEMO.NS, skip yfinance lookup entirely
         # (no network calls). Otherwise resolve from yfinance with stem fallback.
@@ -262,20 +280,20 @@ async def analyze_stock_live(request: ScoutAnalyzeRequest):
             try:
                 company_news_result = await trending.scan_async(company_name, {})
             except LLMError:
-                company_news_result = {
-                    "sources": {"news": trending.fetch_news(company_name)}
-                }
+                company_news_result = {"sources": {"news": trending.fetch_news(company_name)}}
             logger.debug("Trending Agent returned news for %s", company_name)
 
             source_news = company_news_result.get("sources", {}).get("news", [])
             if source_news:
                 logger.info(f"Found {len(source_news)} articles for {company_name}")
                 for article in source_news[:5]:
-                    company_articles.append({
-                        "title": article.get("title", "No title"),
-                        "source": article.get("source", "Unknown"),
-                        "time": article.get("published", "Recent"),
-                    })
+                    company_articles.append(
+                        {
+                            "title": article.get("title", "No title"),
+                            "source": article.get("source", "Unknown"),
+                            "time": article.get("published", "Recent"),
+                        }
+                    )
             else:
                 logger.warning("No articles found in scan result for %s", company_name)
         else:
@@ -294,7 +312,9 @@ async def analyze_stock_live(request: ScoutAnalyzeRequest):
                 std_dev=stock_data.get("stats", {}).get("std_dev", 0.0),
             ),
             prediction=ScoutPrediction(
-                projected_price_1hr=stock_data.get("prediction", {}).get("projected_price_1hr", 0.0),
+                projected_price_1hr=stock_data.get("prediction", {}).get(
+                    "projected_price_1hr", 0.0
+                ),
                 projected_loss=stock_data.get("prediction", {}).get("projected_loss", 0.0),
                 trend=stock_data.get("prediction", {}).get("trend", "UNKNOWN"),
                 slope=stock_data.get("prediction", {}).get("slope"),
@@ -335,7 +355,7 @@ async def analyze_stock_live(request: ScoutAnalyzeRequest):
         raise HTTPException(status_code=500, detail=f"Analysis failed: {str(e)}")
 
 
-@router.post("/personal/scan", dependencies=[Depends(require_admin_if_configured)])
+@router.post("/personal/scan", dependencies=[Depends(require_admin)])
 async def personal_watch_scan(request: PersonalScanRequest):
     """Trigger a Personal Watch scan for a VIP."""
     logger.info(f"[API] POST /personal/scan - VIP: {request.name}")
@@ -376,7 +396,7 @@ async def personal_watch_scan(request: PersonalScanRequest):
         raise HTTPException(status_code=500, detail=f"Scan failed: {str(e)}")
 
 
-@router.post("/defense/generate", dependencies=[Depends(require_admin_if_configured)])
+@router.post("/defense/generate")
 async def generate_defense_endpoint(request: DefenseRequest):
     """Generate a PR defense statement using the configured LLM."""
     logger.info("[API] POST /defense/generate")

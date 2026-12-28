@@ -52,6 +52,24 @@
                     <canvas id="sentimentChart"></canvas>
                 </div>
             </div>
+
+            <div class="dark-card mt-4">
+                <h3>Admin Controls (In Memory Only)</h3>
+                <label for="adminApiKey">Admin API Key (optional for Apify / War Room deploy)</label>
+                <input id="adminApiKey" type="password" autocomplete="off" placeholder="Enter X-API-Key" style="width: 100%; margin: 0.4rem 0 0.8rem; padding: 0.5rem;">
+                <form id="deployResponseForm">
+                    <label for="deployEventId">Verified Threat ID</label>
+                    <input id="deployEventId" type="number" min="1" placeholder="Event ID" style="width: 100%; margin: 0.3rem 0 0.6rem; padding: 0.4rem;">
+                    <label for="deployType">Response Type</label>
+                    <select id="deployType" style="width: 100%; margin: 0.3rem 0 0.8rem; padding: 0.4rem;">
+                        <option value="official_denial">Official Denial</option>
+                        <option value="cease_desist">Cease &amp; Desist</option>
+                        <option value="ceo_alert">CEO Alert</option>
+                    </select>
+                    <button type="submit" class="refresh-btn">Deploy Response</button>
+                </form>
+                <div id="adminActionStatus" role="status" aria-live="polite" style="margin-top: 0.6rem;"></div>
+            </div>
         </aside>
 
         <!-- Main Content: Threat Feed -->
