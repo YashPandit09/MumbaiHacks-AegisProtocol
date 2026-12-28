@@ -506,8 +506,13 @@ class CoordinatorAgent:
             self.surveillance_active = False
 
 
-# Global instance
-coordinator = CoordinatorAgent()
+from functools import lru_cache
+
+
+@lru_cache(maxsize=1)
+def get_coordinator() -> CoordinatorAgent:
+    """Lazily construct and cache the CoordinatorAgent singleton."""
+    return CoordinatorAgent()
 
 
 def scan_ticker(ticker: str) -> Dict:
@@ -520,7 +525,7 @@ def scan_ticker(ticker: str) -> Dict:
     Returns:
         Analysis results
     """
-    return coordinator.process_ticker(ticker)
+    return get_coordinator().process_ticker(ticker)
 
 
 def start_war_room(tickers: List[str], interval: int = 300):
@@ -531,7 +536,7 @@ def start_war_room(tickers: List[str], interval: int = 300):
         tickers: Tickers to monitor
         interval: Scan interval in seconds
     """
-    coordinator.start_surveillance(tickers, interval)
+    get_coordinator().start_surveillance(tickers, interval)
 
 
 if __name__ == "__main__":

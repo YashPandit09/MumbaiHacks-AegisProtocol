@@ -268,17 +268,22 @@ class PersonalWatchAgent:
         return asyncio.run(self.scan_async(vip_profile))
 
 
-# Global instance
-personal_watch_agent = PersonalWatchAgent()
+from functools import lru_cache
+
+
+@lru_cache(maxsize=1)
+def get_personal_watch_agent() -> PersonalWatchAgent:
+    """Lazily construct and cache the PersonalWatchAgent singleton."""
+    return PersonalWatchAgent()
 
 
 async def process_personal_watch_async(vip_profile: Dict[str, Any]) -> Dict[str, Any]:
     """Async external interface for processing Personal Watch scans."""
-    return await personal_watch_agent.scan_async(vip_profile)
+    return await get_personal_watch_agent().scan_async(vip_profile)
 
 
 def process_personal_watch(vip_profile: Dict[str, Any]) -> Dict[str, Any]:
     """
     External interface for processing Personal Watch scans.
     """
-    return personal_watch_agent.scan(vip_profile)
+    return get_personal_watch_agent().scan(vip_profile)

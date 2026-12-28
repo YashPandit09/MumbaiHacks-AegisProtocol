@@ -139,15 +139,12 @@ def _check_daily_claim_quota(key: str, limit: int) -> int:
     return 0
 
 
-# Create app at module level
-_startup_enable_docs = get_settings().ENABLE_DOCS
+# Create app at module level without reading settings at import time.
+# docs_toggle_middleware enforces ENABLE_DOCS dynamically per request.
 app = FastAPI(
     title="Misinformation Detection API",
     description="API for detecting and fact-checking misinformation claims",
     version="2.0.0",
-    docs_url="/docs" if _startup_enable_docs else None,
-    openapi_url="/openapi.json" if _startup_enable_docs else None,
-    redoc_url="/redoc" if _startup_enable_docs else None,
 )
 app.add_middleware(GZipMiddleware, minimum_size=500)
 

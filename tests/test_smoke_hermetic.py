@@ -65,14 +65,6 @@ def _stub_external_feeds(monkeypatch) -> None:
             }
         ],
     )
-    monkeypatch.setattr(
-        PersonalWatchAgent,
-        "search_social_mentions",
-        lambda self, vip, official_handle=None, max_results=10: ([], "skipped: hermetic test"),
-    )
-    from backend.agents import personal_agent as pa_mod
-
-    monkeypatch.setattr(pa_mod.personal_watch_agent, "apify_client", None)
 
 
 def test_smoke_config1_no_keys_no_demo(monkeypatch):

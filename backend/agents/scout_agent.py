@@ -457,8 +457,13 @@ class ScoutAgent:
             return {}
 
 
-# Agent instance for external use
-scout_agent = ScoutAgent()
+from functools import lru_cache
+
+
+@lru_cache(maxsize=1)
+def get_scout_agent() -> ScoutAgent:
+    """Lazily construct and cache the ScoutAgent singleton."""
+    return ScoutAgent()
 
 
 def process_scout_task(task: Dict) -> Dict:
@@ -472,7 +477,7 @@ def process_scout_task(task: Dict) -> Dict:
         Analysis results dictionary
     """
     try:
-        return asyncio.run(scout_agent.process_task(task))
+        return asyncio.run(get_scout_agent().process_task(task))
     except TickerNotFound as e:
         return {
             "ticker": task.get("ticker", "UNKNOWN"),
@@ -499,7 +504,7 @@ if __name__ == "__main__":
     import asyncio
 
     async def main():
-        result = await scout_agent.process_task(
+        result = await get_scout_agent().process_task(
             {"ticker": "TATAMOTORS.NS", "type": "volatility_check"}
         )
         logger.info("\n" + "=" * 60)
