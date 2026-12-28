@@ -22,6 +22,7 @@ router = APIRouter(tags=["war_room"])
 
 class DeployResponseRequest(BaseModel):
     """Request body for deploying a crisis response."""
+
     event_id: int
     response_type: str  # 'cease_desist', 'official_denial', 'ceo_alert'
 
@@ -36,9 +37,13 @@ async def get_war_room_signals(limit: int = 20):
         if sb is None:
             logger.warning("[API] Supabase not configured, returning empty")
             return {"signals": [], "count": 0}
-        response = sb.table("active_signals").select("*").order(
-            "timestamp", desc=True
-        ).limit(limit).execute()
+        response = (
+            sb.table("active_signals")
+            .select("*")
+            .order("timestamp", desc=True)
+            .limit(limit)
+            .execute()
+        )
         signals = response.data if response.data else []
         logger.info(f"[API] Returning {len(signals)} active signals")
         return {"signals": signals, "count": len(signals)}
@@ -57,9 +62,13 @@ async def get_live_feed(limit: int = 10):
         if sb is None:
             logger.warning("[API] Supabase not configured, returning empty")
             return {"threats": [], "count": 0}
-        response = sb.table("verified_threats").select("*").order(
-            "created_at", desc=True
-        ).limit(limit).execute()
+        response = (
+            sb.table("verified_threats")
+            .select("*")
+            .order("created_at", desc=True)
+            .limit(limit)
+            .execute()
+        )
         threats = response.data if response.data else []
         logger.info(f"[API] Returning {len(threats)} verified threats")
         return {"threats": threats, "count": len(threats)}
@@ -72,8 +81,7 @@ async def get_live_feed(limit: int = 10):
 async def deploy_response(request: DeployResponseRequest):
     """Deploy a crisis response for a verified threat."""
     logger.info(
-        f"[API] POST /deploy-response - event_id={request.event_id}, "
-        f"type={request.response_type}"
+        f"[API] POST /deploy-response - event_id={request.event_id}, type={request.response_type}"
     )
 
     try:
@@ -82,9 +90,9 @@ async def deploy_response(request: DeployResponseRequest):
             raise HTTPException(status_code=503, detail="Database not configured")
 
         # First, verify the event exists
-        event_response = sb.table("verified_threats").select("*").eq(
-            "id", request.event_id
-        ).execute()
+        event_response = (
+            sb.table("verified_threats").select("*").eq("id", request.event_id).execute()
+        )
 
         if not event_response.data:
             logger.warning(f"[API] Event {request.event_id} not found")
@@ -95,7 +103,7 @@ async def deploy_response(request: DeployResponseRequest):
 
         # Get current stock price
         scout = ScoutAgent()
-        stock_data = scout.check_stock_impact(ticker)
+        stock_data = await scout.check_stock_impact(ticker)
         current_price = stock_data.get("current_price", 0.0)
 
         # Insert into deployed_measures
@@ -110,14 +118,12 @@ async def deploy_response(request: DeployResponseRequest):
             },
         }
 
-        insert_response = sb.table("deployed_measures").insert(
-            measure_payload
-        ).execute()
+        insert_response = sb.table("deployed_measures").insert(measure_payload).execute()
 
         # Mark response as deployed in verified_threats
-        sb.table("verified_threats").update(
-            {"response_deployed": True}
-        ).eq("id", request.event_id).execute()
+        sb.table("verified_threats").update({"response_deployed": True}).eq(
+            "id", request.event_id
+        ).execute()
 
         logger.info(
             f"[API] Response deployed successfully: {request.response_type} "
