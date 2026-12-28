@@ -29,7 +29,11 @@ def _patch_all_settings(monkeypatch, settings_obj: Settings) -> None:
     monkeypatch.setattr(db_mod, "get_settings", lambda: settings_obj)
     get_settings.cache_clear()
     db_mod.get_supabase_client.cache_clear()
+    from backend import main as backend_main
     from backend.agents import research_agent as ra_mod
+
+    backend_main.reset_rate_limiter()
+    monkeypatch.setattr(backend_main, "get_settings", lambda: settings_obj)
     monkeypatch.setattr(ra_mod, "get_settings", lambda: settings_obj)
     if dashboard_router._research_agent is not None:
         dashboard_router._research_agent = ra_mod.ResearchAgent()
@@ -40,14 +44,25 @@ def _stub_external_feeds(monkeypatch) -> None:
         TrendingAgent,
         "fetch_news",
         lambda self, kw, limit=5: [
-            {"title": f"News for {kw}", "link": "https://news.example/1", "published": "2026-01-01T00:00:00Z", "source": "Example"}
+            {
+                "title": f"News for {kw}",
+                "link": "https://news.example/1",
+                "published": "2026-01-01T00:00:00Z",
+                "source": "Example",
+            }
         ],
     )
     monkeypatch.setattr(
         PersonalWatchAgent,
         "search_web_mentions",
         lambda self, vip, max_results=10: [
-            {"source": "Web", "title": f"Mention of {vip}", "url": "https://web.example/1", "snippet": "Sample", "content": "Sample"}
+            {
+                "source": "Web",
+                "title": f"Mention of {vip}",
+                "url": "https://web.example/1",
+                "snippet": "Sample",
+                "content": "Sample",
+            }
         ],
     )
 
@@ -76,7 +91,12 @@ def test_smoke_config3a_dummy_key_401_hermetic(monkeypatch):
     _stub_external_feeds(monkeypatch)
     _patch_all_settings(
         monkeypatch,
-        Settings(_env_file=None, LLM_API_KEY="gsk_dummykey1234567890abcdef", LLM_MAX_RETRIES=0, DEMO_MODE=False),
+        Settings(
+            _env_file=None,
+            LLM_API_KEY="gsk_dummykey1234567890abcdef",
+            LLM_MAX_RETRIES=0,
+            DEMO_MODE=False,
+        ),
     )
 
     class _MockSearch(search_client.SearchProvider):
@@ -84,16 +104,25 @@ def test_smoke_config3a_dummy_key_401_hermetic(monkeypatch):
 
         async def search(self, query: str, max_results=None):
             return [
-                search_client.SearchResult(id=1, title="Mock", url="https://mock.example/1", snippet="Mock", domain="mock.example")
+                search_client.SearchResult(
+                    id=1,
+                    title="Mock",
+                    url="https://mock.example/1",
+                    snippet="Mock",
+                    domain="mock.example",
+                )
             ]
 
     from backend.agents import research_agent as ra_mod
+
     monkeypatch.setattr(ra_mod, "get_search_provider", lambda: _MockSearch())
 
     class _Completions401:
         async def create(self, **kwargs):
             req = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
-            raise AuthenticationError("Invalid key", response=httpx.Response(401, request=req), body=None)
+            raise AuthenticationError(
+                "Invalid key", response=httpx.Response(401, request=req), body=None
+            )
 
     monkeypatch.setattr(
         llm_client,
@@ -130,7 +159,12 @@ def test_smoke_config3b_dummy_key_timeout_hermetic(monkeypatch):
     _stub_external_feeds(monkeypatch)
     _patch_all_settings(
         monkeypatch,
-        Settings(_env_file=None, LLM_API_KEY="gsk_dummykey1234567890abcdef", LLM_MAX_RETRIES=0, DEMO_MODE=False),
+        Settings(
+            _env_file=None,
+            LLM_API_KEY="gsk_dummykey1234567890abcdef",
+            LLM_MAX_RETRIES=0,
+            DEMO_MODE=False,
+        ),
     )
 
     class _MockSearch(search_client.SearchProvider):
@@ -138,10 +172,17 @@ def test_smoke_config3b_dummy_key_timeout_hermetic(monkeypatch):
 
         async def search(self, query: str, max_results=None):
             return [
-                search_client.SearchResult(id=1, title="Mock", url="https://mock.example/1", snippet="Mock", domain="mock.example")
+                search_client.SearchResult(
+                    id=1,
+                    title="Mock",
+                    url="https://mock.example/1",
+                    snippet="Mock",
+                    domain="mock.example",
+                )
             ]
 
     from backend.agents import research_agent as ra_mod
+
     monkeypatch.setattr(ra_mod, "get_search_provider", lambda: _MockSearch())
 
     class _CompletionsTimeout:

@@ -15,8 +15,12 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = REPO_ROOT / "frontend"
 
 
-def test_request_size_limit_rejects_large_content_length():
+def test_request_size_limit_rejects_large_content_length(monkeypatch):
     """Oversized Content-Length header on mutating API routes returns HTTP 413."""
+    from backend.config import Settings
+
+    s = Settings(_env_file=None, DEMO_MODE=True, MAX_BODY_BYTES=65536)
+    monkeypatch.setattr(backend_main, "get_settings", lambda: s)
     backend_main.reset_rate_limiter()
     client = TestClient(root_app)
     resp = client.post(
@@ -24,7 +28,7 @@ def test_request_size_limit_rejects_large_content_length():
         content=b"{}",
         headers={
             "Content-Type": "application/json",
-            "Content-Length": str(backend_main.MAX_REQUEST_BODY_BYTES + 1),
+            "Content-Length": str(65536 + 1),
         },
     )
     assert resp.status_code == 413
@@ -33,8 +37,11 @@ def test_request_size_limit_rejects_large_content_length():
 
 def test_request_size_limit_rejects_large_body_without_header(monkeypatch):
     """Actual request body exceeding limit returns HTTP 413 even without Content-Length."""
+    from backend.config import Settings
+
+    s = Settings(_env_file=None, DEMO_MODE=True, MAX_BODY_BYTES=32)
+    monkeypatch.setattr(backend_main, "get_settings", lambda: s)
     backend_main.reset_rate_limiter()
-    monkeypatch.setattr(backend_main, "MAX_REQUEST_BODY_BYTES", 32)
     client = TestClient(root_app)
     resp = client.post(
         "/api/claims/submit",
@@ -45,10 +52,45 @@ def test_request_size_limit_rejects_large_body_without_header(monkeypatch):
     assert resp.json()["detail"]["code"] == "payload_too_large"
 
 
-def test_rate_limit_enforced_and_healthz_exempt(monkeypatch):
-    """Mutating API routes return HTTP 429 with Retry-After past the window limit."""
+def test_rate_limit_default_and_healthz_exempt(monkeypatch):
+    """General API routes enforce RATE_LIMIT_DEFAULT with Retry-After; healthz stays exempt."""
+    from backend.config import Settings
+
+    s = Settings(_env_file=None, DEMO_MODE=True, RATE_LIMIT_DEFAULT=2, RATE_LIMIT_SIDE_EFFECT=10)
+    monkeypatch.setattr(backend_main, "get_settings", lambda: s)
     backend_main.reset_rate_limiter()
-    monkeypatch.setattr(backend_main, "RATE_LIMIT_REQUESTS", 2)
+    client = TestClient(root_app)
+    try:
+        for _ in range(2):
+            resp = client.get("/api/claims")
+            assert resp.status_code != 429
+        limited = client.get("/api/claims")
+        assert limited.status_code == 429
+        assert limited.json()["detail"]["code"] == "rate_limited"
+        assert int(limited.headers["Retry-After"]) >= 1
+        assert client.get("/api/healthz").status_code == 200
+    finally:
+        backend_main.reset_rate_limiter()
+
+
+def test_rate_limit_side_effect_enforced(monkeypatch):
+    """Side-effect POST routes enforce RATE_LIMIT_SIDE_EFFECT separately from default limit."""
+    from backend.config import Settings
+    from backend.db import database as db_mod
+    from backend.routers import claims as claims_mod
+
+    s = Settings(
+        _env_file=None,
+        DEMO_MODE=True,
+        RATE_LIMIT_DEFAULT=60,
+        RATE_LIMIT_SIDE_EFFECT=2,
+        MAX_CLAIMS_PER_IP_PER_DAY=20,
+    )
+    monkeypatch.setattr(backend_main, "get_settings", lambda: s)
+    monkeypatch.setattr(claims_mod, "get_settings", lambda: s)
+    monkeypatch.setattr(db_mod, "get_settings", lambda: s)
+    db_mod.get_supabase_client.cache_clear()
+    backend_main.reset_rate_limiter()
     client = TestClient(root_app)
     try:
         for _ in range(2):
@@ -58,8 +100,96 @@ def test_rate_limit_enforced_and_healthz_exempt(monkeypatch):
         assert limited.status_code == 429
         assert limited.json()["detail"]["code"] == "rate_limited"
         assert int(limited.headers["Retry-After"]) >= 1
-        # Health endpoints remain exempt
-        assert client.get("/api/healthz").status_code == 200
+    finally:
+        backend_main.reset_rate_limiter()
+
+
+def test_daily_claim_quota_enforced(monkeypatch):
+    """POST /api/claims/submit enforces MAX_CLAIMS_PER_IP_PER_DAY per UTC day."""
+    from backend.config import Settings
+    from backend.db import database as db_mod
+    from backend.routers import claims as claims_mod
+
+    s = Settings(
+        _env_file=None,
+        DEMO_MODE=True,
+        RATE_LIMIT_DEFAULT=60,
+        RATE_LIMIT_SIDE_EFFECT=60,
+        MAX_CLAIMS_PER_IP_PER_DAY=2,
+    )
+    monkeypatch.setattr(backend_main, "get_settings", lambda: s)
+    monkeypatch.setattr(claims_mod, "get_settings", lambda: s)
+    monkeypatch.setattr(db_mod, "get_settings", lambda: s)
+    db_mod.get_supabase_client.cache_clear()
+    backend_main.reset_rate_limiter()
+    client = TestClient(root_app)
+    try:
+        for i in range(2):
+            r = client.post("/api/claims/submit", json={"claim_text": f"quota test {i}"})
+            assert r.status_code != 429
+        blocked = client.post("/api/claims/submit", json={"claim_text": "quota test 3"})
+        assert blocked.status_code == 429
+        assert blocked.json()["detail"]["code"] == "rate_limited"
+        assert int(blocked.headers["Retry-After"]) >= 1
+    finally:
+        backend_main.reset_rate_limiter()
+
+
+def test_xff_spoofing_ignored_unless_trusted_proxy_count_set(monkeypatch):
+    """Spoofed X-Forwarded-For is ignored when TRUSTED_PROXY_COUNT=0 and read right-to-left otherwise."""
+    from backend.config import Settings
+    from backend.db import database as db_mod
+    from backend.routers import claims as claims_mod
+
+    s0 = Settings(_env_file=None, DEMO_MODE=True, RATE_LIMIT_DEFAULT=2, TRUSTED_PROXY_COUNT=0)
+    monkeypatch.setattr(backend_main, "get_settings", lambda: s0)
+    monkeypatch.setattr(claims_mod, "get_settings", lambda: s0)
+    monkeypatch.setattr(db_mod, "get_settings", lambda: s0)
+    db_mod.get_supabase_client.cache_clear()
+    backend_main.reset_rate_limiter()
+    client = TestClient(root_app)
+    try:
+        assert client.get("/api/claims", headers={"X-Forwarded-For": "1.1.1.1"}).status_code != 429
+        assert client.get("/api/claims", headers={"X-Forwarded-For": "2.2.2.2"}).status_code != 429
+        # Third request still shares socket peer IP because TRUSTED_PROXY_COUNT=0.
+        r3 = client.get("/api/claims", headers={"X-Forwarded-For": "3.3.3.3"})
+        assert r3.status_code == 429
+    finally:
+        backend_main.reset_rate_limiter()
+
+    s1 = Settings(_env_file=None, DEMO_MODE=True, RATE_LIMIT_DEFAULT=1, TRUSTED_PROXY_COUNT=1)
+    monkeypatch.setattr(backend_main, "get_settings", lambda: s1)
+    try:
+        # Leftmost spoofed IP differs, rightmost proxy hop matches -> blocked.
+        assert (
+            client.get("/api/claims", headers={"X-Forwarded-For": "9.9.9.9, 10.0.0.1"}).status_code
+            != 429
+        )
+        assert (
+            client.get("/api/claims", headers={"X-Forwarded-For": "8.8.8.8, 10.0.0.1"}).status_code
+            == 429
+        )
+        assert (
+            client.get("/api/claims", headers={"X-Forwarded-For": "8.8.8.8, 10.0.0.2"}).status_code
+            != 429
+        )
+    finally:
+        backend_main.reset_rate_limiter()
+
+
+def test_rate_limiter_memory_is_bounded(monkeypatch):
+    """Bucket storage evicts oldest entries instead of growing past _MAX_RATE_LIMIT_KEYS."""
+    monkeypatch.setattr(backend_main, "_MAX_RATE_LIMIT_KEYS", 3)
+    backend_main.reset_rate_limiter()
+    try:
+        for i in range(6):
+            assert (
+                backend_main._check_sliding_window(
+                    backend_main._default_rate_buckets, f"10.0.0.{i}", 5, 60.0, 100.0 + i
+                )
+                == 0
+            )
+        assert len(backend_main._default_rate_buckets) <= 3
     finally:
         backend_main.reset_rate_limiter()
 

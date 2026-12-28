@@ -45,8 +45,6 @@ class RequestIdFilter(logging.Filter):
         return True
 
 
-
-
 def _is_placeholder(value: Optional[str]) -> bool:
     """Return True if a secret/URL value is empty or an obvious placeholder.
 
@@ -100,9 +98,7 @@ class Settings(BaseSettings):
     JUDGE_VARIANT: Literal["baseline", "structured", "structured_medium"] = Field(
         default="baseline"
     )
-    LLM_JUDGE_REASONING_EFFORT: Literal["low", "medium", "high", "none"] = Field(
-        default="medium"
-    )
+    LLM_JUDGE_REASONING_EFFORT: Literal["low", "medium", "high", "none"] = Field(default="medium")
 
     # ------------------------------------------------------------------
     # Search providers
@@ -146,10 +142,18 @@ class Settings(BaseSettings):
     APIFY_TWITTER_ACTOR: str = Field(default="apidojo/tweet-scraper")
 
     # ------------------------------------------------------------------
-    # App security
+    # App security & rate limits
     # ------------------------------------------------------------------
     ADMIN_API_KEY: Optional[SecretStr] = Field(default=None)
     ALLOWED_ORIGINS: str = Field(default="http://localhost:8000")
+    ALLOWED_HOSTS: str = Field(default="localhost,127.0.0.1,testserver")
+    ENABLE_DOCS: bool = Field(default=True)
+    MAX_BODY_BYTES: int = Field(default=65536)
+    RATE_LIMIT_DEFAULT: int = Field(default=60)
+    RATE_LIMIT_SIDE_EFFECT: int = Field(default=10)
+    MAX_CLAIMS_PER_IP_PER_DAY: int = Field(default=20)
+    TRUSTED_PROXY_COUNT: int = Field(default=0)
+    LLM_DAILY_CALL_BUDGET: int = Field(default=0)
 
     # ------------------------------------------------------------------
     # Environment / mode
@@ -209,9 +213,8 @@ class Settings(BaseSettings):
     @property
     def has_llm(self) -> bool:
         """True if a non-placeholder LLM API key is configured."""
-        return (
-            self.LLM_API_KEY is not None
-            and not _is_placeholder(self.LLM_API_KEY.get_secret_value())
+        return self.LLM_API_KEY is not None and not _is_placeholder(
+            self.LLM_API_KEY.get_secret_value()
         )
 
     @property
@@ -225,9 +228,8 @@ class Settings(BaseSettings):
 
     @property
     def has_tavily(self) -> bool:
-        return (
-            self.TAVILY_API_KEY is not None
-            and not _is_placeholder(self.TAVILY_API_KEY.get_secret_value())
+        return self.TAVILY_API_KEY is not None and not _is_placeholder(
+            self.TAVILY_API_KEY.get_secret_value()
         )
 
     @property
@@ -268,12 +270,18 @@ class Settings(BaseSettings):
     def allowed_origins_list(self) -> List[str]:
         return [o.strip() for o in self.ALLOWED_ORIGINS.split(",") if o.strip()]
 
+    @property
+    def allowed_hosts_list(self) -> List[str]:
+        return [h.strip() for h in self.ALLOWED_HOSTS.split(",") if h.strip()]
+
     def safe_summary(self) -> dict:
         """Return presence-only configuration summary (no secret values)."""
         return {
             "environment": self.ENVIRONMENT,
             "demo_mode": self.DEMO_MODE,
-            "llm": "configured" if self.has_llm else ("placeholder" if self.LLM_API_KEY else "missing"),
+            "llm": "configured"
+            if self.has_llm
+            else ("placeholder" if self.LLM_API_KEY else "missing"),
             "llm_base_url": self.LLM_BASE_URL if self.has_llm else None,
             "llm_model": self.LLM_MODEL if self.has_llm else None,
             "llm_fallback_model": self.LLM_FALLBACK_MODEL if self.has_llm else None,
@@ -281,11 +289,27 @@ class Settings(BaseSettings):
             "llm_reasoning_effort": self.LLM_REASONING_EFFORT,
             "search_provider": self.effective_search_provider,
             "search_max_results": self.SEARCH_MAX_RESULTS,
-            "tavily": "configured" if self.has_tavily else ("placeholder" if self.TAVILY_API_KEY else "missing"),
-            "supabase": "configured" if self.has_supabase else ("placeholder" if (self.SUPABASE_URL or self.SUPABASE_SERVICE_ROLE_KEY) else "missing"),
-            "apify": "configured" if self.has_apify else ("placeholder" if self.APIFY_TOKEN else "missing"),
-            "twilio": "configured" if self.has_twilio else ("placeholder" if (self.TWILIO_ACCOUNT_SID or self.TWILIO_AUTH_TOKEN) else "missing"),
-            "admin_api_key": "configured" if self.has_admin_key else ("placeholder" if self.ADMIN_API_KEY else "missing"),
+            "tavily": "configured"
+            if self.has_tavily
+            else ("placeholder" if self.TAVILY_API_KEY else "missing"),
+            "supabase": "configured"
+            if self.has_supabase
+            else (
+                "placeholder"
+                if (self.SUPABASE_URL or self.SUPABASE_SERVICE_ROLE_KEY)
+                else "missing"
+            ),
+            "apify": "configured"
+            if self.has_apify
+            else ("placeholder" if self.APIFY_TOKEN else "missing"),
+            "twilio": "configured"
+            if self.has_twilio
+            else (
+                "placeholder" if (self.TWILIO_ACCOUNT_SID or self.TWILIO_AUTH_TOKEN) else "missing"
+            ),
+            "admin_api_key": "configured"
+            if self.has_admin_key
+            else ("placeholder" if self.ADMIN_API_KEY else "missing"),
             "log_level": self.LOG_LEVEL,
         }
 
