@@ -119,3 +119,93 @@ def test_gitleaks_config_detects_realistic_keys_and_allows_fake_fixtures(tmp_pat
         "twilio-api-key-sid",
         "generic-env-secret-assignment",
     }.issubset(flagged_rules), f"Missing expected rules in {flagged_rules}"
+
+
+def test_gitleaks_baseline_suppresses_old_and_flags_new(tmp_path: Path):
+    """A baselined finding is suppressed, while a newly committed realistic key still fails."""
+    gl = _find_gitleaks()
+    if not gl:
+        pytest.skip("gitleaks binary not found on PATH or in pre-commit cache")
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@example.com"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
+
+    rng = random.Random(999)
+    alnum = string.ascii_letters + string.digits
+    (repo / "old.txt").write_text(f"gsk_{_rand_token(rng, alnum, 52)}\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "old.txt"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "old"], check=True)
+
+    baseline = tmp_path / "baseline.json"
+    gen = subprocess.run(
+        [
+            gl,
+            "detect",
+            "--source",
+            str(repo),
+            "--config",
+            str(CONFIG_PATH),
+            "--redact=100",
+            "--no-banner",
+            "--report-format",
+            "json",
+            "--report-path",
+            str(baseline),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert gen.returncode == 1
+    entries = json.loads(baseline.read_text(encoding="utf-8"))
+    assert len(entries) == 1
+    assert entries[0]["Secret"] == "REDACTED"
+
+    clean = subprocess.run(
+        [
+            gl,
+            "detect",
+            "--source",
+            str(repo),
+            "--config",
+            str(CONFIG_PATH),
+            "--baseline-path",
+            str(baseline),
+            "--redact=100",
+            "--no-banner",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert clean.returncode == 0, f"Expected baselined finding to pass: {clean.stderr}"
+
+    (repo / "new.txt").write_text(f"gsk_{_rand_token(rng, alnum, 52)}\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "new.txt"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "new"], check=True)
+
+    flagged = subprocess.run(
+        [
+            gl,
+            "detect",
+            "--source",
+            str(repo),
+            "--config",
+            str(CONFIG_PATH),
+            "--baseline-path",
+            str(baseline),
+            "--redact=100",
+            "--no-banner",
+            "-f",
+            "json",
+            "-r",
+            "-",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert flagged.returncode == 1, f"Expected new key to fail: {flagged.stderr}"
+    new_findings = json.loads(flagged.stdout)
+    assert len(new_findings) == 1
+    assert Path(new_findings[0]["File"]).name == "new.txt"
