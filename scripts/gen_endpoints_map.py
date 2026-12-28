@@ -62,7 +62,7 @@ lines.append("- `GET /brandshield-agent` → BrandShield Agent (Coming Soon / Pl
 lines.append("- `GET /personal-watch-agent` → Personal Watch Agent (Coming Soon / Placeholder)")
 lines.append("")
 lines.append("### Static Assets")
-lines.append("- `GET /static/*` → All frontend files (CSS, JS, images)")
+lines.append("- `/static` mount → All frontend files (CSS, JS, images)")
 lines.append("")
 lines.append("---")
 lines.append("")
