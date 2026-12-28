@@ -17,7 +17,7 @@ This guide will help you set up all the required API keys for the Aegis Protocol
 **Where to add it:**
 ```env
 LLM_BASE_URL=https://api.groq.com/openai/v1
-LLM_API_KEY=YOUR_KEY_HERE
+LLM_API_KEY=your-key-here
 LLM_MODEL=openai/gpt-oss-120b
 LLM_FALLBACK_MODEL=openai/gpt-oss-20b
 LLM_JSON_MODE=json_schema
@@ -40,7 +40,7 @@ LLM_REASONING_EFFORT=low
 **Where to add it:**
 ```env
 SEARCH_PROVIDER=tavily
-TAVILY_API_KEY=YOUR_KEY_HERE
+TAVILY_API_KEY=your-key-here
 ```
 
 **Note:** If SEARCH_PROVIDER=tavily but no key is set, the system falls back to DuckDuckGo automatically.
@@ -59,7 +59,7 @@ TAVILY_API_KEY=YOUR_KEY_HERE
 
 **Where to add it:**
 ```env
-APIFY_TOKEN=YOUR_TOKEN_HERE
+APIFY_TOKEN=your-key-here
 ```
 
 **Note:** Without this, the Trending Agent will skip Instagram scraping but still work with news sources.
@@ -79,7 +79,7 @@ APIFY_TOKEN=YOUR_TOKEN_HERE
 **Where to add it:**
 ```env
 SUPABASE_URL=https://your-project.supabase.co
-SUPABASE_SERVICE_ROLE_KEY=YOUR_SERVICE_ROLE_KEY
+SUPABASE_SERVICE_ROLE_KEY=your-key-here
 ```
 
 **Note:** The system will work in demo mode without this, using cached data.

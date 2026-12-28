@@ -112,7 +112,7 @@ under `/api`, so route paths below include the `/api` prefix as seen by clients.
 ```env
 # LLM (OpenAI-compatible / Groq)
 LLM_BASE_URL=https://api.groq.com/openai/v1
-LLM_API_KEY=your_key
+LLM_API_KEY=your-key-here
 LLM_MODEL=openai/gpt-oss-120b
 LLM_FALLBACK_MODEL=openai/gpt-oss-20b
 
@@ -121,7 +121,7 @@ LLM_FALLBACK_MODEL=openai/gpt-oss-20b
 
 # Supabase
 SUPABASE_URL=https://your-project.supabase.co
-SUPABASE_SERVICE_ROLE_KEY=your_key
+SUPABASE_SERVICE_ROLE_KEY=your-key-here
 ```
 
 ---

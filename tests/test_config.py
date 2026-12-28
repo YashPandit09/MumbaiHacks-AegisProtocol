@@ -32,7 +32,7 @@ def test_secret_str_placeholder_treated_as_missing():
 def test_secret_str_real_key_configured():
     """Real SecretStr values should be detected as configured."""
     s = Settings(
-        LLM_API_KEY="sk-real-llm-key-value-here",
+        LLM_API_KEY="sk-fake-llm-key-value-here",
     )
     assert s.has_llm is True
 
@@ -41,7 +41,7 @@ def test_effective_search_provider_tavily_with_key():
     """Tavily provider is used when key is configured."""
     s = Settings(
         SEARCH_PROVIDER="tavily",
-        TAVILY_API_KEY="tvly-real-tavily-key-value",
+        TAVILY_API_KEY="tvly-fake-tavily-key-value",
     )
     assert s.effective_search_provider == "tavily"
 
@@ -81,14 +81,14 @@ def test_has_supabase():
     # Real URL + real key -> configured
     s = Settings(
         SUPABASE_URL="https://myproject.supabase.co",
-        SUPABASE_SERVICE_ROLE_KEY="real-supabase-service-role-key-abcdef123456",
+        SUPABASE_SERVICE_ROLE_KEY="fake-test-supabase-service-role-key-abcdef123456",
     )
     assert s.has_supabase is True
 
     # Placeholder URL only -> not configured
     s = Settings(
         SUPABASE_URL="https://your-project.supabase.co",
-        SUPABASE_SERVICE_ROLE_KEY="real-supabase-service-role-key-abcdef123456",
+        SUPABASE_SERVICE_ROLE_KEY="fake-test-supabase-service-role-key-abcdef123456",
     )
     assert s.has_supabase is False
 
@@ -100,7 +100,7 @@ def test_has_apify():
     s = Settings(APIFY_TOKEN="apify_api_your-token-here-replace-me")
     assert s.has_apify is False
 
-    s = Settings(APIFY_TOKEN="apify_api_real-token-value-abcdef123456")
+    s = Settings(APIFY_TOKEN="apify_api_fake-test-token-value-abcdef123456")
     assert s.has_apify is True
 
 
@@ -122,8 +122,8 @@ def test_has_twilio():
 
     # All real -> configured
     s = Settings(
-        TWILIO_ACCOUNT_SID="ACreal-twilio-account-sid-12345",
-        TWILIO_AUTH_TOKEN="real-twilio-auth-token-value-67890",
+        TWILIO_ACCOUNT_SID="ACfake-test-twilio-account-sid-12345",
+        TWILIO_AUTH_TOKEN="fake-test-twilio-auth-token-value-67890",
         TWILIO_PHONE_NUMBER="+14155551234",
     )
     assert s.has_twilio is True
@@ -140,8 +140,8 @@ def test_placeholder_patterns():
     assert _is_placeholder("changeme") is True
     assert _is_placeholder("your-llm-key") is True
 
-    assert _is_placeholder("sk-real-llm-key-12345678") is False
-    assert _is_placeholder("tvly-real-tavily-key-abcdef") is False
+    assert _is_placeholder("sk-fake-llm-key-12345678") is False
+    assert _is_placeholder("tvly-fake-tavily-key-abcdef") is False
     assert _is_placeholder("https://myproject.supabase.co") is False
     assert _is_placeholder("+14155551234") is False
 
@@ -149,12 +149,12 @@ def test_placeholder_patterns():
 def test_safe_summary_no_secrets():
     """safe_summary() must never contain secret values."""
     s = Settings(
-        LLM_API_KEY="sk-very-secret-llm-key-12345",
-        ADMIN_API_KEY="sk-very-secret-admin-key-67890",
+        LLM_API_KEY="sk-fake-test-llm-key-12345",
+        ADMIN_API_KEY="sk-fake-test-admin-key-67890",
     )
     summary = s.safe_summary()
     summary_str = str(summary)
-    assert "sk-very-secret" not in summary_str
+    assert "sk-fake-test" not in summary_str
     assert "12345" not in summary_str
     assert "67890" not in summary_str
     assert summary["llm"] == "configured"
@@ -193,8 +193,20 @@ def test_insert_evidence_bulk_and_search_provider_memory():
     rows = db.insert_evidence_bulk(
         cid,
         [
-            {"source_url": "https://a.example/1", "domain": "a.example", "title": "A", "summary": "S1", "stance": "supporting"},
-            {"source_url": "https://b.example/2", "domain": "b.example", "title": "B", "summary": "S2", "stance": "refuting"},
+            {
+                "source_url": "https://a.example/1",
+                "domain": "a.example",
+                "title": "A",
+                "summary": "S1",
+                "stance": "supporting",
+            },
+            {
+                "source_url": "https://b.example/2",
+                "domain": "b.example",
+                "title": "B",
+                "summary": "S2",
+                "stance": "refuting",
+            },
             {"source_url": None, "summary": "S3", "stance": "neutral"},
         ],
     )
@@ -218,6 +230,7 @@ def test_placeholder_supabase_uses_in_memory_path(monkeypatch):
 
     # Force fresh settings with placeholder Supabase values
     from backend.config import Settings
+
     db.get_supabase_client.cache_clear()
     get_settings.cache_clear()
 
@@ -252,7 +265,13 @@ def test_placeholder_supabase_uses_in_memory_path(monkeypatch):
     rows = db.insert_evidence_bulk(
         claim["id"],
         [
-            {"source_url": "https://a.example/1", "domain": "a.example", "title": "A", "summary": "S1", "stance": "supporting"},
+            {
+                "source_url": "https://a.example/1",
+                "domain": "a.example",
+                "title": "A",
+                "summary": "S1",
+                "stance": "supporting",
+            },
         ],
     )
     assert len(rows) == 1
@@ -304,9 +323,7 @@ def test_env_example_fields_match_settings():
     settings_fields = set(Settings.model_fields.keys())
 
     missing = defined_keys - settings_fields
-    assert not missing, (
-        f".env.example defines fields not present in Settings: {sorted(missing)}"
-    )
+    assert not missing, f".env.example defines fields not present in Settings: {sorted(missing)}"
 
 
 # ---------------------------------------------------------------------------
@@ -328,9 +345,13 @@ def test_h3_empty_short_secret_values_never_match():
     settings = _FakeSettings()
     records = [
         logging.LogRecord(
-            name="test.logger", level=logging.WARNING, pathname="", lineno=0,
+            name="test.logger",
+            level=logging.WARNING,
+            pathname="",
+            lineno=0,
             msg="LLM rate limited (model=openai/gpt-oss-120b, attempt=1/3); sleeping 1.00s",
-            args=None, exc_info=None,
+            args=None,
+            exc_info=None,
         ),
     ]
     leaks = scan_logs_for_secrets(records, settings)
@@ -348,13 +369,18 @@ def test_h3_canary_in_log_record_produces_fail(caplog):
     # Set a real-looking secret value (>= 12 chars, not placeholder)
     settings = _FakeSettings()
     from pydantic import SecretStr
+
     settings.LLM_API_KEY = SecretStr("gsk_longexamplesecretvalue12345")
 
     records = [
         logging.LogRecord(
-            name="backend.llm_client", level=logging.WARNING, pathname="", lineno=0,
+            name="backend.llm_client",
+            level=logging.WARNING,
+            pathname="",
+            lineno=0,
             msg=f"Using key {settings.LLM_API_KEY.get_secret_value()} for request",
-            args=None, exc_info=None,
+            args=None,
+            exc_info=None,
         ),
     ]
     leaks = scan_logs_for_secrets(records, settings)
@@ -417,16 +443,26 @@ def test_h3_plain_str_sensitive_settings_are_scanned():
 
     settings = _FakeSettings()
     records = [
-        logging.LogRecord("db", logging.ERROR, "", 0, f"leak {settings.SUPABASE_SERVICE_ROLE_KEY}", None, None),
-        logging.LogRecord("notify", logging.ERROR, "", 0, f"leak {settings.TWILIO_AUTH_TOKEN}", None, None),
-        logging.LogRecord("notify", logging.ERROR, "", 0, f"leak {settings.TWILIO_ACCOUNT_SID}", None, None),
+        logging.LogRecord(
+            "db", logging.ERROR, "", 0, f"leak {settings.SUPABASE_SERVICE_ROLE_KEY}", None, None
+        ),
+        logging.LogRecord(
+            "notify", logging.ERROR, "", 0, f"leak {settings.TWILIO_AUTH_TOKEN}", None, None
+        ),
+        logging.LogRecord(
+            "notify", logging.ERROR, "", 0, f"leak {settings.TWILIO_ACCOUNT_SID}", None, None
+        ),
     ]
     leaks = scan_logs_for_secrets(records, settings)
     assert len(leaks) == 3
     joined = "\n".join(leaks)
     for name in ("SUPABASE_SERVICE_ROLE_KEY", "TWILIO_AUTH_TOKEN", "TWILIO_ACCOUNT_SID"):
         assert name in joined
-    for val in (settings.SUPABASE_SERVICE_ROLE_KEY, settings.TWILIO_AUTH_TOKEN, settings.TWILIO_ACCOUNT_SID):
+    for val in (
+        settings.SUPABASE_SERVICE_ROLE_KEY,
+        settings.TWILIO_AUTH_TOKEN,
+        settings.TWILIO_ACCOUNT_SID,
+    ):
         assert val not in joined
 
 
@@ -449,13 +485,18 @@ def test_h3_429_warning_produces_pass():
 
     settings = _FakeSettings()
     from pydantic import SecretStr
+
     settings.LLM_API_KEY = SecretStr("gsk_realkey1234567890")
 
     records = [
         logging.LogRecord(
-            name="backend.llm_client", level=logging.WARNING, pathname="", lineno=0,
+            name="backend.llm_client",
+            level=logging.WARNING,
+            pathname="",
+            lineno=0,
             msg="LLM rate limited (model=openai/gpt-oss-120b, attempt=1/3); sleeping 1.00s",
-            args=None, exc_info=None,
+            args=None,
+            exc_info=None,
         ),
     ]
     leaks = scan_logs_for_secrets(records, settings)
@@ -470,17 +511,25 @@ def test_h3_429_warning_produces_pass():
 def test_h3_llm_metrics_reset_and_snapshot():
     """H3: LLMMetrics reset and snapshot work correctly."""
     from backend.services.llm_client import (
-        get_llm_metrics, reset_llm_state,
-        record_llm_call, record_llm_429, record_llm_fallback,
-        record_llm_downgrade, record_llm_cache_hit,
+        get_llm_metrics,
+        reset_llm_state,
+        record_llm_call,
+        record_llm_429,
+        record_llm_fallback,
+        record_llm_downgrade,
+        record_llm_cache_hit,
     )
 
     m = get_llm_metrics()
     m.reset()
     snap = m.snapshot()
     assert snap == {
-        "calls": 0, "tokens": 0, "rate_limited_count": 0,
-        "fallback_count": 0, "schema_downgrade_count": 0, "cache_hits": 0,
+        "calls": 0,
+        "tokens": 0,
+        "rate_limited_count": 0,
+        "fallback_count": 0,
+        "schema_downgrade_count": 0,
+        "cache_hits": 0,
     }
 
     record_llm_call(100)
@@ -502,7 +551,10 @@ def test_h3_llm_metrics_reset_and_snapshot():
     reset_llm_state()
     snap = m.snapshot()
     assert snap == {
-        "calls": 0, "tokens": 0, "rate_limited_count": 0,
-        "fallback_count": 0, "schema_downgrade_count": 0, "cache_hits": 0,
+        "calls": 0,
+        "tokens": 0,
+        "rate_limited_count": 0,
+        "fallback_count": 0,
+        "schema_downgrade_count": 0,
+        "cache_hits": 0,
     }
-

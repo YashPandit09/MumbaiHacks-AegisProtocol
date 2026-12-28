@@ -159,7 +159,7 @@ Edit `.env` (gitignored — never commit real keys; see [docs/KEY_ROTATION.md](d
 LLM_BASE_URL=https://api.openai.com/v1   # or OpenRouter, Together, local vLLM/Ollama
 LLM_MODEL=<provider-model-id>
 LLM_FALLBACK_MODEL=<fallback-model-id>
-LLM_API_KEY=<provider-api-key>
+LLM_API_KEY=your-key-here
 ```
 If the provider rejects `json_schema` structured outputs, `llm_client.py` automatically downgrades and caches `json_object` per `(model, schema)`.
 
