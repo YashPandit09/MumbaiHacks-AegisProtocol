@@ -64,8 +64,8 @@ def git_info() -> None:
     rc, out, err = run(["git", "log", "--oneline", "-n", "15"])
     print("Last 15 commits:")
     print(out if rc == 0 else f"(git log failed: {err})")
-    rc, out, err = run(["git", "rev-list", "--count", "yash/prod-hardening..HEAD"])
-    print(f"Commits ahead of yash/prod-hardening: {out.strip() if rc == 0 else 'UNKNOWN'}")
+    rc, out, err = run(["git", "rev-list", "--count", "origin/main..HEAD"])
+    print(f"Commits ahead of origin/main: {out.strip() if rc == 0 else 'UNKNOWN'}")
     rc, out, err = run(["git", "status", "--short"])
     print(f"Working tree status:\n{out if rc == 0 else f'(git status failed: {err})'}")
 
@@ -85,7 +85,7 @@ def effective_settings() -> None:
     for key in sorted(summary):
         print(f"  {key}: {summary[key]}")
 
-    # Check which .env.example keys are missing from .env / env
+    # Derive env var presence from the exact same Settings instance so it never contradicts safe_summary().
     print("\nEnv var presence (from settings):")
     for key in [
         "LLM_API_KEY",
@@ -98,11 +98,17 @@ def effective_settings() -> None:
         "TWILIO_AUTH_TOKEN",
         "TWILIO_PHONE_NUMBER",
     ]:
-        val = os.environ.get(key)
-        if val is None:
+        raw_val = getattr(s, key, None)
+        if hasattr(raw_val, "get_secret_value"):
+            val = raw_val.get_secret_value()
+        else:
+            val = raw_val
+        if val is None or str(val).strip() == "":
             print(f"  {key}: NOT SET")
         else:
-            print(f"  {key}: {'placeholder' if _is_placeholder(val) else 'SET (value hidden)'}")
+            print(
+                f"  {key}: {'placeholder' if _is_placeholder(str(val)) else 'SET (value hidden)'}"
+            )
 
 
 def _is_placeholder(value: Optional[str]) -> bool:
@@ -228,6 +234,8 @@ def source_tier_table() -> None:
         "cnbctv18.com",
         "economictimes.indiatimes.com",
         "m.economictimes.com",
+        "economictimes.com",
+        "pib.gov.in",
         "realclearscience.com",
         "consensus.app",
         "astronimus.com",
@@ -245,46 +253,97 @@ def source_tier_table() -> None:
 def demo_confidence() -> None:
     """f) Deterministic demo of evidence/confidence logic."""
     section("F) DEMO: CONFIDENCE LOGIC WITH FAKE SOURCES")
-    from backend.services.claim_pipeline import _apply_confidence_caps
+    from backend.services.claim_pipeline import _apply_confidence_caps, _count_agreeing_domains
+    from backend.services.source_quality import classify_tier, distinct_domains_with_tiers
 
     scenarios = [
         {
             "name": "Earth (claim: Earth orbits Sun)",
             "claim_verdict": "True",
             "evidence": [
-                {"stance": "supporting", "tier": 2},
-                {"stance": "supporting", "tier": 2},
+                {
+                    "domain": "cbsnews.com",
+                    "stance": "supporting",
+                    "tier": classify_tier("cbsnews.com"),
+                },
+                {
+                    "domain": "thehindu.com",
+                    "stance": "supporting",
+                    "tier": classify_tier("thehindu.com"),
+                },
             ],
         },
         {
             "name": "Bleach (claim: Drinking bleach cures COVID-19)",
             "claim_verdict": "False",
             "evidence": [
-                {"stance": "refuting", "tier": 1},
-                {"stance": "refuting", "tier": 1},
-                {"stance": "refuting", "tier": 2},
-                {"stance": "neutral", "tier": 3},
+                {"domain": "who.int", "stance": "refuting", "tier": classify_tier("who.int")},
+                {
+                    "domain": "politifact.com",
+                    "stance": "refuting",
+                    "tier": classify_tier("politifact.com"),
+                },
+                {
+                    "domain": "cbsnews.com",
+                    "stance": "refuting",
+                    "tier": classify_tier("cbsnews.com"),
+                },
+                {
+                    "domain": "example.org",
+                    "stance": "neutral",
+                    "tier": classify_tier("example.org"),
+                },
             ],
         },
         {
             "name": "RBI (claim: RBI announced 50% interest rate)",
             "claim_verdict": "Misleading",
             "evidence": [
-                {"stance": "refuting", "tier": 2},
-                {"stance": "refuting", "tier": 2},
+                {
+                    "domain": "cnbctv18.com",
+                    "stance": "refuting",
+                    "tier": classify_tier("cnbctv18.com"),
+                },
+                {
+                    "domain": "livemint.com",
+                    "stance": "refuting",
+                    "tier": classify_tier("livemint.com"),
+                },
             ],
         },
     ]
 
     for scenario in scenarios:
-        cap = _apply_confidence_caps(
-            0.99, 2, scenario["claim_verdict"], scenario["evidence"], False
-        )
+        evidence = scenario["evidence"]
+        verdict = scenario["claim_verdict"]
+        retrieved_count = len(evidence)
+        domain_tiers = distinct_domains_with_tiers(evidence)
+        distinct_count = len(domain_tiers)
+        has_tier12 = any(t in (1, 2) for t in domain_tiers.values())
+        agreeing = _count_agreeing_domains(domain_tiers, evidence, verdict)
+
+        reasons: list[str] = []
+        if retrieved_count < 2:
+            reasons.append("retrieved_count < 2 -> cap 0.50")
+        if (distinct_count >= 1 and not has_tier12) or distinct_count == 1:
+            reasons.append("single domain or tier-3 only -> cap 0.75")
+        if agreeing == 0:
+            reasons.append("0 agreeing tier-1/2 domains -> cap 0.60")
+        elif agreeing < 2:
+            reasons.append("only 1 agreeing tier-1/2 domain -> cap 0.85")
+        if not reasons:
+            reasons.append(">=2 distinct agreeing tier-1/2 domains -> max cap 0.97")
+
+        cap = _apply_confidence_caps(0.99, retrieved_count, verdict, evidence, False)
         print(f"\n{scenario['name']}:")
-        print(f"  Verdict: {scenario['claim_verdict']}")
+        print(f"  Verdict: {verdict}")
         print(f"  Raw confidence: 0.99 -> Final: {cap}")
-        for ev in scenario["evidence"]:
-            print(f"  Evidence: stance={ev['stance']}, tier={ev['tier']}")
+        for ev in evidence:
+            print(f"  Evidence: domain={ev['domain']}, stance={ev['stance']}, tier={ev['tier']}")
+        print(
+            f"  Cap trace: retrieved={retrieved_count}, distinct_domains={domain_tiers}, "
+            f"has_tier12={has_tier12}, agreeing_tier12={agreeing} -> {'; '.join(reasons)}"
+        )
 
 
 def pytest_and_lint() -> None:
@@ -303,7 +362,9 @@ def pytest_and_lint() -> None:
         print(f"  stderr: {err[:200]}")
 
     # Durations of 10 slowest tests
-    rc, out, err = run(["python", "-m", "pytest", "--durations=10", "-q", "-p", "no:cacheprovider"])
+    rc, out, err = run(
+        [sys.executable, "-m", "pytest", "--durations=10", "-q", "-p", "no:cacheprovider"]
+    )
     print("\nSlowest 10 tests:")
     in_durations = False
     for line in out.splitlines():
@@ -312,12 +373,14 @@ def pytest_and_lint() -> None:
             print(f"  {line}")
             continue
         if in_durations:
-            if line.strip() == "" or not line.startswith(" "):
+            if line.strip() == "" or line.startswith("="):
                 break
             print(f"  {line}")
 
     # ruff
-    rc, out, err = run(["python", "-m", "ruff", "check", "backend", "scripts", "tests"])
+    rc, out, err = run(
+        [sys.executable, "-m", "ruff", "check", "backend", "scripts", "tests", "main.py"]
+    )
     print(f"\nruff check: exit code {rc}")
     if out.strip():
         print(f"  {out.strip()[:200]}")
@@ -325,20 +388,21 @@ def pytest_and_lint() -> None:
         print(f"  stderr: {err.strip()[:200]}")
 
     # pip check
-    rc, out, err = run(["python", "-m", "pip", "check"])
+    rc, out, err = run([sys.executable, "-m", "pip", "check"])
     print(f"\npip check: exit code {rc}")
     if out.strip():
         print(f"  {out.strip()}")
     if err.strip():
         print(f"  stderr: {err.strip()[:200]}")
 
-    # pip-audit
-    rc, out, err = run(["python", "-m", "pip_audit", "-r", str(REPO_ROOT / "requirements.txt")])
-    print(f"\npip-audit: exit code {rc}")
-    if out.strip():
-        print(f"  {out.strip()[:200]}")
-    if err.strip():
-        print(f"  stderr: {err.strip()[:200]}")
+    # pip-audit (both lock files)
+    for req_file in ("requirements.txt", "requirements-dev.txt"):
+        rc, out, err = run([sys.executable, "-m", "pip_audit", "-r", str(REPO_ROOT / req_file)])
+        print(f"\npip-audit ({req_file}): exit code {rc}")
+        if out.strip():
+            print(f"  {out.strip()[:200]}")
+        if err.strip():
+            print(f"  stderr: {err.strip()[:200]}")
 
 
 def eval_check() -> None:

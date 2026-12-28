@@ -10,7 +10,8 @@
     "altnews.in",
     "factly.in",
     "reuters.com",
-    "apnews.com"
+    "apnews.com",
+    "pib.gov.in"
   ],
   "tier1_tlds": [
     ".gov",
@@ -54,6 +55,8 @@
   "tier2_domains": [
     "cbsnews.com",
     "economictimes.indiatimes.com",
+    "economictimes.com",
+    "m.economictimes.com",
     "cnbctv18.com",
     "thehindu.com",
     "indianexpress.com",

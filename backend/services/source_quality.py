@@ -309,7 +309,7 @@ def _matches_tier1_tld(domain: str) -> bool:
                 and parts[-1].isalpha()
             ):
                 return True
-        elif domain.endswith(tld):
+        elif domain == tld.lstrip(".") or domain.endswith(tld):
             return True
     return False
 

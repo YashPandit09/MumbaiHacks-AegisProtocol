@@ -9,7 +9,7 @@ code 2 otherwise.
 
 Usage:
     python scripts/eval_claims.py [--limit N] [--pause-seconds FLOAT]
-        [--judge-variant baseline|structured|structured_medium]
+        [--judge-variant baseline|structured]
         [--tier-report]
 """
 
@@ -169,12 +169,12 @@ async def main() -> int:
     )
     parser.add_argument(
         "--judge-variant",
-        choices=["baseline", "structured", "structured_medium"],
+        choices=["baseline", "structured"],
         default="baseline",
         help="Judge variant to use",
     )
     parser.add_argument(
-        "--tier-report", action="store_true", help="Print per-tier accuracy breakdown"
+        "--tier-report", action="store_true", help="Print the separate source-quality report"
     )
     args = parser.parse_args()
 
