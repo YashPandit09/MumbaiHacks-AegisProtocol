@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import importlib
 import logging
 import os
 import re
@@ -536,49 +535,42 @@ def section_3_structure(live: bool = False) -> None:
     error_results = []
     try:
         import backend.config as config_module
-        import main as root_main_module
-        config_module.get_settings.cache_clear()
+        from backend.db import database as db_module
+
         old_env = os.environ.copy()
         old_model_config = dict(config_module.Settings.model_config)
-        os.environ.clear()
-        env_no_llm = dict(old_env)
-        env_no_llm.pop("LLM_API_KEY", None)
-        env_no_llm["DEMO_MODE"] = "false"
-        os.environ.update(env_no_llm)
-        importlib.reload(config_module)
-        # Force Settings to ignore .env file AFTER reload
-        config_module.Settings.model_config = {**config_module.Settings.model_config, "env_file": None}
-        config_module.get_settings.cache_clear()
-        importlib.reload(root_main_module)
-        test_client = TestClient(root_main_module.app)
-        for route_path, body, error_type, expected_status, expected_code in error_tests:
-            method, path = route_path.split(" ", 1)
-            resp = test_client.request(method, path, json=body)
-            if resp.status_code == expected_status:
-                try:
-                    body_resp = resp.json()
-                    code = body_resp.get("detail", {}).get("code", "")
-                    if code == expected_code:
-                        error_results.append((route_path, "PASS", f"{expected_status} {code}"))
-                    else:
-                        error_results.append((route_path, "FAIL", f"{expected_status} but code={code} expected {expected_code}"))
-                except Exception:
-                    error_results.append((route_path, "FAIL", f"{expected_status} but non-JSON body: {resp.text[:100]}"))
-            else:
-                error_results.append((route_path, "FAIL", f"Expected {expected_status} got {resp.status_code}"))
-        os.environ.clear()
-        os.environ.update(old_env)
-        config_module.Settings.model_config = old_model_config
-        config_module.get_settings.cache_clear()
+        try:
+            os.environ.pop("LLM_API_KEY", None)
+            os.environ["DEMO_MODE"] = "false"
+            # Force Settings to ignore .env without reloading config_module,
+            # so modules holding `from backend.config import get_settings` stay in sync.
+            config_module.Settings.model_config = {**old_model_config, "env_file": None}
+            config_module.get_settings.cache_clear()
+            db_module.get_supabase_client.cache_clear()
+            test_client = TestClient(root_app)
+            for route_path, body, error_type, expected_status, expected_code in error_tests:
+                method, path = route_path.split(" ", 1)
+                resp = test_client.request(method, path, json=body)
+                if resp.status_code == expected_status:
+                    try:
+                        body_resp = resp.json()
+                        code = body_resp.get("detail", {}).get("code", "")
+                        if code == expected_code:
+                            error_results.append((route_path, "PASS", f"{expected_status} {code}"))
+                        else:
+                            error_results.append((route_path, "FAIL", f"{expected_status} but code={code} expected {expected_code}"))
+                    except Exception:
+                        error_results.append((route_path, "FAIL", f"{expected_status} but non-JSON body: {resp.text[:100]}"))
+                else:
+                    error_results.append((route_path, "FAIL", f"Expected {expected_status} got {resp.status_code}"))
+        finally:
+            os.environ.clear()
+            os.environ.update(old_env)
+            config_module.Settings.model_config = old_model_config
+            config_module.get_settings.cache_clear()
+            db_module.get_supabase_client.cache_clear()
     except Exception as e:
         error_results.append(("setup", "FAIL", f"Exception: {e}"))
-        os.environ.clear()
-        os.environ.update(old_env)
-        config_module.Settings.model_config = old_model_config
-        try:
-            config_module.get_settings.cache_clear()
-        except Exception:
-            pass
     error_fails = [r for r in error_results if r[1] == "FAIL"]
     if not error_fails:
         record(sec, "3.3 Error contract - typed errors return correct status+code", "PASS", f"All {len(error_tests)} error routes return correct status codes and codes")
@@ -883,24 +875,34 @@ def section_5_live_e2e(live: bool = False, args: Optional[argparse.Namespace] = 
         import argparse
         args = argparse.Namespace(judge_variant="baseline", verbose=False)
 
-    # Force TWILIO_* empty and in-memory DB for this process
-    os.environ.pop("TWILIO_ACCOUNT_SID", None)
-    os.environ.pop("TWILIO_AUTH_TOKEN", None)
-    os.environ.pop("TWILIO_PHONE_NUMBER", None)
-
-    # Don't read developer .env except for LLM_API_KEY, TAVILY_API_KEY, APIFY_TOKEN
+    # Capture full settings (including real .env secrets) before isolating,
+    # so Section 5.7 still scans logs/stdout/stderr for every configured secret.
     from backend.config import get_settings
-    settings = get_settings()
-    get_settings.cache_clear()
+    from backend.db import database as db_module
 
-    allowed_keys = {"LLM_API_KEY", "TAVILY_API_KEY", "APIFY_TOKEN"}
-    for k in list(os.environ.keys()):
-        if k not in allowed_keys and k in ("SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "ADMIN_KEY", "ADMIN_API_KEY"):
-            os.environ.pop(k, None)
+    settings = get_settings()
+
+    # Override .env values with explicit empty strings (higher precedence in
+    # pydantic-settings than .env) so Section 5 stays in-memory and never
+    # triggers Twilio alerts or requires ADMIN_API_KEY.
+    old_env = os.environ.copy()
+    for k in (
+        "TWILIO_ACCOUNT_SID",
+        "TWILIO_AUTH_TOKEN",
+        "TWILIO_PHONE_NUMBER",
+        "SUPABASE_URL",
+        "SUPABASE_SERVICE_ROLE_KEY",
+        "ADMIN_KEY",
+        "ADMIN_API_KEY",
+    ):
+        os.environ[k] = ""
+    get_settings.cache_clear()
+    db_module.get_supabase_client.cache_clear()
 
     # Apply judge variant for Section 5
     if args.judge_variant != "baseline":
         os.environ["JUDGE_VARIANT"] = args.judge_variant
+        get_settings.cache_clear()
 
     from fastapi.testclient import TestClient
     from main import app
@@ -1120,6 +1122,10 @@ def section_5_live_e2e(live: bool = False, args: Optional[argparse.Namespace] = 
     finally:
         sys.stdout, sys.stderr = orig_stdout, orig_stderr
         logging.getLogger().removeHandler(log_capture)
+        os.environ.clear()
+        os.environ.update(old_env)
+        get_settings.cache_clear()
+        db_module.get_supabase_client.cache_clear()
 
     # 5.7 Log/stdout/stderr secret check
     log_records = log_capture.get_records()
