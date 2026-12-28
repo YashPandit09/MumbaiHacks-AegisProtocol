@@ -127,12 +127,14 @@ def test_section5_survives_failed_rate_limited_and_none_confidence(monkeypatch, 
     assert "Submit returned 429" in out
     assert "verdict=False confidence=0.85" in out
 
-    sec5 = [r for r in verify_all.RESULTS if r.section == "5"]
-    pass_n = sum(1 for r in sec5 if r.status == "PASS")
-    fail_n = sum(1 for r in sec5 if r.status == "FAIL")
+    sec5 = [r for r in verify_all.RESULTS if r["section"] == "5"]
+    pass_n = sum(1 for r in sec5 if r["status"] == "PASS")
+    fail_n = sum(1 for r in sec5 if r["status"] == "FAIL")
     assert fail_n == 2
     assert pass_n >= 9
-    assert len(sec5) == pass_n + fail_n + sum(1 for r in sec5 if r.status not in ("PASS", "FAIL"))
+    assert len(sec5) == pass_n + fail_n + sum(
+        1 for r in sec5 if r["status"] not in ("PASS", "FAIL")
+    )
 
 
 def test_section5_aborts_on_insufficient_quota(monkeypatch, capsys):
@@ -147,4 +149,6 @@ def test_section5_aborts_on_insufficient_quota(monkeypatch, capsys):
     verify_all.section_5_live_e2e(live=True, args=args)
     out = capsys.readouterr().out
     assert "need ~9 calls, provider reports 2 remaining" in out
-    assert any(r.name == "5.1b Quota preflight" and r.status == "FAIL" for r in verify_all.RESULTS)
+    assert any(
+        r["check"] == "5.1b Quota preflight" and r["status"] == "FAIL" for r in verify_all.RESULTS
+    )
