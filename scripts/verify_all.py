@@ -545,6 +545,57 @@ def section_2_tests(live: bool = False) -> None:
 # ---------------------------------------------------------------------------
 
 
+def verify_health_and_readyz(fetch_json, demo_mode: bool) -> Tuple[Dict[str, Any], List[str]]:
+    """Assert /api/healthz (always 200) and /api/readyz status code + JSON contract.
+
+    ``fetch_json(path)`` must return ``(status_code, parsed_json_or_none)``.
+    """
+    summary: Dict[str, Any] = {}
+    errors: List[str] = []
+
+    hz_status, hz_body = fetch_json("/api/healthz")
+    summary["/api/healthz"] = hz_status
+    if hz_status != 200:
+        errors.append(f"/api/healthz expected 200, got {hz_status}")
+    elif not isinstance(hz_body, dict) or hz_body.get("status") != "ok":
+        errors.append(f"/api/healthz expected JSON status='ok', got {hz_body!r}")
+
+    rz_status, rz_body = fetch_json("/api/readyz")
+    expected_rz_status = 200 if demo_mode else 503
+    expected_rz_label = "ok" if demo_mode else "degraded"
+    if isinstance(rz_body, dict):
+        summary["/api/readyz"] = f"{rz_status} ({rz_body.get('status')})"
+    else:
+        summary["/api/readyz"] = rz_status
+
+    if rz_status != expected_rz_status:
+        errors.append(f"/api/readyz expected {expected_rz_status}, got {rz_status}")
+    if not isinstance(rz_body, dict):
+        errors.append(f"/api/readyz expected JSON object, got {rz_body!r}")
+    else:
+        for req_key in ("status", "environment", "demo_mode", "dependencies"):
+            if req_key not in rz_body:
+                errors.append(f"/api/readyz missing key {req_key!r}")
+        if rz_body.get("status") != expected_rz_label:
+            errors.append(
+                f"/api/readyz expected status={expected_rz_label!r}, got {rz_body.get('status')!r}"
+            )
+        if rz_body.get("demo_mode") is not demo_mode:
+            errors.append(
+                f"/api/readyz expected demo_mode={demo_mode!r}, got {rz_body.get('demo_mode')!r}"
+            )
+        deps = rz_body.get("dependencies")
+        if not isinstance(deps, dict):
+            errors.append("/api/readyz missing 'dependencies' object")
+        elif not demo_mode:
+            missing = sorted(k for k, v in deps.items() if v == "missing")
+            if "llm" not in missing:
+                errors.append(f"/api/readyz expected 'llm' marked missing in {deps!r}")
+            summary["readyz_missing"] = missing
+
+    return summary, errors
+
+
 def section_3_structure(live: bool = False) -> None:
     sec = "3"
     try:
@@ -915,7 +966,8 @@ def section_3_structure(live: bool = False) -> None:
             "ADMIN_API_KEY",
             "GEMINI_API_KEY",
         ):
-            hermetic_env.pop(k, None)
+            # Empty string overrides .env entries in pydantic-settings so local runs match CI.
+            hermetic_env[k] = ""
         hermetic_env["DEMO_MODE"] = "false"
         hermetic_env["ENVIRONMENT"] = "development"
         hermetic_env["PORT"] = str(free_port)
@@ -983,15 +1035,39 @@ def section_3_structure(live: bool = False) -> None:
                     continue
 
             if server_ready:
-                # Make requests
-                for path in ("/api/healthz", "/api/readyz", "/", "/dashboard"):
+                import json as _json
+                from urllib.error import HTTPError as _HTTPError
+
+                def _fetch_json(path: str) -> Tuple[int, Any]:
+                    url = f"http://127.0.0.1:{free_port}{path}"
+                    try:
+                        resp = _loopback_opener.open(UrlRequest(url), timeout=5)
+                        status_code = resp.status
+                        raw = resp.read().decode("utf-8", errors="replace")
+                    except _HTTPError as he:
+                        status_code = he.code
+                        raw = he.read().decode("utf-8", errors="replace")
+                    try:
+                        parsed = _json.loads(raw)
+                    except Exception:
+                        parsed = None
+                    return status_code, parsed
+
+                probe_summary, probe_errors = verify_health_and_readyz(_fetch_json, demo_mode=False)
+                results.update(probe_summary)
+
+                # Make page requests
+                for path in ("/", "/dashboard"):
                     try:
                         resp = _loopback_opener.open(
                             UrlRequest(f"http://127.0.0.1:{free_port}{path}"), timeout=5
                         )
                         results[path] = resp.status
+                        if resp.status != 200:
+                            probe_errors.append(f"{path} expected 200, got {resp.status}")
                     except Exception as e:
                         results[path] = f"ERROR: {e}"
+                        probe_errors.append(f"{path} error: {e}")
 
                 # Hostile Origin request
                 try:
@@ -1004,6 +1080,7 @@ def section_3_structure(live: bool = False) -> None:
                     results["hostile_origin"] = f"ACAO={acao or '(none)'}"
                 except Exception as e:
                     results["hostile_origin"] = f"ERROR: {e}"
+                    probe_errors.append(f"hostile_origin error: {e}")
         finally:
             if proc.poll() is None:
                 proc.terminate()
@@ -1048,6 +1125,14 @@ def section_3_structure(live: bool = False) -> None:
                     "FAIL",
                     f"Traceback/ERROR in first 40 log lines:\n{first_40}",
                     "Fix startup errors",
+                )
+            elif probe_errors:
+                record(
+                    sec,
+                    "3.5 Startup log + real-server checks",
+                    "FAIL",
+                    f"Probe assertion failed: {'; '.join(probe_errors)} | Results={results}",
+                    "Verify /api/healthz (200) and /api/readyz (503 degraded without keys)",
                 )
             elif not proc_exited or not port_closed:
                 record(
