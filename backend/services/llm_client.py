@@ -1234,6 +1234,59 @@ async def generate_json(
             ) from second_err
 
 
+async def preflight_quota(
+    needed_calls: int,
+    *,
+    model: Optional[str] = None,
+    client: Optional[AsyncOpenAI] = None,
+) -> tuple[bool, Optional[int], str]:
+    """Run one minimal LLM call to inspect rate-limit headers before a live batch.
+
+    Returns (ok, remaining_requests_or_none, message). Never prints secrets.
+    """
+    settings = get_settings()
+    target_model = model or settings.LLM_MODEL
+    own_client = client is None
+    active_client = client or make_async_client()
+    try:
+        resp = await active_client.chat.completions.create(
+            model=target_model,
+            messages=[{"role": "user", "content": "Reply ok."}],
+            max_completion_tokens=16,
+        )
+        info = _record_headers_from_obj(target_model, resp)
+        remaining = info.get("remaining_requests")
+        if remaining is not None and remaining < needed_calls:
+            return (
+                False,
+                remaining,
+                f"need ~{needed_calls} calls, provider reports {remaining} remaining",
+            )
+        if remaining is None:
+            return True, None, f"need ~{needed_calls} calls (provider did not report remaining)"
+        return (
+            True,
+            remaining,
+            f"need ~{needed_calls} calls, provider reports {remaining} remaining",
+        )
+    except RateLimitError as exc:
+        info = _record_headers_from_obj(target_model, exc)
+        remaining = info.get("remaining_requests", 0)
+        return (
+            False,
+            remaining,
+            f"need ~{needed_calls} calls, provider reports {remaining} remaining",
+        )
+    except Exception as exc:  # noqa: BLE001
+        return True, None, f"preflight skipped after non-quota error: {type(exc).__name__}"
+    finally:
+        if own_client:
+            try:
+                await active_client.close()
+            except Exception:
+                pass
+
+
 async def list_models(*, client: Optional[AsyncOpenAI] = None) -> List[str]:
     """List available model IDs from the configured LLM API."""
     own_client = client is None

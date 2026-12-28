@@ -1150,6 +1150,9 @@ SECTION_5_CLAIMS = [
     "The Reserve Bank of India announced a 50% interest rate on all home loans yesterday.",
 ]
 
+# 3 claims x 2 calls + trending + personal + scout = ~9 LLM calls
+SECTION_5_ESTIMATED_LLM_CALLS = 9
+
 
 def _section5_preconditions() -> Tuple[bool, str]:
     """Check Section 5 preconditions. Returns (ok, reason)."""
@@ -1187,7 +1190,21 @@ def section_5_live_e2e(live: bool = False, args: Optional[argparse.Namespace] = 
     if args is None:
         import argparse
 
-        args = argparse.Namespace(judge_variant="baseline", verbose=False)
+        args = argparse.Namespace(judge_variant="baseline", verbose=False, skip_quota_check=False)
+
+    # Quota preflight (one cheap LLM call to read remaining requests header)
+    if not getattr(args, "skip_quota_check", False):
+        from backend.services.llm_client import preflight_quota
+
+        q_ok, _q_rem, q_msg = asyncio.run(preflight_quota(SECTION_5_ESTIMATED_LLM_CALLS))
+        if not q_ok:
+            record(sec, "5.1b Quota preflight", "FAIL", q_msg)
+            print(f"ABORTED Section 5: {q_msg}")
+            record(sec, "5.2-5.7 Live E2E", "SKIP", f"Quota preflight failed: {q_msg}")
+            return
+        record(sec, "5.1b Quota preflight", "PASS", q_msg)
+    else:
+        record(sec, "5.1b Quota preflight", "INFO", "Skipped (--skip-quota-check)")
 
     # Capture full settings (including real .env secrets) before isolating,
     # so Section 5.7 still scans logs/stdout/stderr for every configured secret.
@@ -1292,7 +1309,20 @@ def section_5_live_e2e(live: bool = False, args: Optional[argparse.Namespace] = 
                     continue
 
                 wall_time = time.time() - start
-                evidence = final.get("evidence", [])
+                if final.get("status") == "failed":
+                    err_msg = final.get("error_message") or "claim processing failed"
+                    claim_results.append(
+                        {
+                            "claim": claim_text[:60],
+                            "claim_id": claim_id,
+                            "status": "FAIL",
+                            "error": err_msg,
+                            "wall_time": wall_time,
+                        }
+                    )
+                    continue
+
+                evidence = final.get("evidence") or []
                 evidence_items = []
                 evidence_urls = []
                 evidence_domains = []
@@ -1322,7 +1352,7 @@ def section_5_live_e2e(live: bool = False, args: Optional[argparse.Namespace] = 
                 supporting_count = sum(1 for ev in evidence if ev.get("stance") == "supporting")
 
                 # Check verdict consistency with evidence
-                verdict = final.get("verdict", "Unknown")
+                verdict = final.get("verdict") or "Unknown"
                 if verdict == "False" and refuting_count == 0:
                     record(
                         sec,
@@ -1350,10 +1380,10 @@ def section_5_live_e2e(live: bool = False, args: Optional[argparse.Namespace] = 
                         "claim": claim_text[:60],
                         "claim_id": claim_id,
                         "status": "PASS",
-                        "verdict": final.get("verdict", "Unknown"),
-                        "confidence": final.get("confidence", 0.0),
-                        "grounded": final.get("grounded", False),
-                        "search_provider": final.get("search_provider", "unknown"),
+                        "verdict": verdict,
+                        "confidence": final.get("confidence"),
+                        "grounded": bool(final.get("grounded", False)),
+                        "search_provider": final.get("search_provider") or "unknown",
                         "evidence_count": len(evidence),
                         "evidence_items": evidence_items,
                         "wall_time": wall_time,
@@ -1382,10 +1412,16 @@ def section_5_live_e2e(live: bool = False, args: Optional[argparse.Namespace] = 
                 print(f"  evidence_count={cr['evidence_count']} wall_time={cr['wall_time']:.1f}s")
                 for ei in cr["evidence_items"]:
                     print(f"    {ei}")
-                # Programmatic checks
-                conf = cr["confidence"]
-                conf_ok = 0.0 <= conf <= 1.0
-                if not conf_ok:
+                # Programmatic checks (tolerate None / missing numeric results)
+                conf = cr.get("confidence")
+                if conf is None or isinstance(conf, bool) or not isinstance(conf, (int, float)):
+                    record(
+                        sec,
+                        f"5.2 Confidence range [{cr['claim']}]",
+                        "FAIL",
+                        "no result",
+                    )
+                elif not (0.0 <= float(conf) <= 1.0):
                     record(
                         sec,
                         f"5.2 Confidence range [{cr['claim']}]",
@@ -2051,6 +2087,11 @@ def main() -> int:
         "--verbose",
         action="store_true",
         help="Print raw INFO log lines during Section 5 (default: suppressed)",
+    )
+    parser.add_argument(
+        "--skip-quota-check",
+        action="store_true",
+        help="Bypass the LLM quota preflight check in Section 5",
     )
     args = parser.parse_args()
 
