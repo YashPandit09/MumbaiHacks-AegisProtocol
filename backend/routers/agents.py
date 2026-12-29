@@ -173,7 +173,7 @@ async def get_trending_news():
         search_queries = [
             "Indian stock market",
             "Reliance Industries",
-            "Tata Motors",
+            "Nifty 50",
             "Infosys",
             "US stock market",
             "Apple",

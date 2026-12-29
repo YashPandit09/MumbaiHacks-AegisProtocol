@@ -100,6 +100,11 @@
       }
     });
 
+    const demoBadge = document.getElementById('demoSyntheticBadge');
+    if (demoBadge) {
+      demoBadge.textContent = 'synthetic demo';
+    }
+
     document.querySelectorAll('#tickerChips [data-ticker]').forEach((chip) => {
       chip.addEventListener('click', () => {
         const input = document.getElementById('tickerInput');

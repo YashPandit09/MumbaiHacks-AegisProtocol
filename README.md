@@ -51,16 +51,17 @@ flowchart LR
     UI["Web UI (frontend/)"] --> Root["Root FastAPI (main.py)"]
     Root --> API["Backend API (/api, backend/main.py)"]
     API --> Public["Public Routes (claims, dashboard, explain, scout, defense, trending news, health)"]
-    API --> Admin["Admin-Only Routes (require_admin: deploy-response, personal/scan, Apify trending/scan)"]
+    API --> Admin["Admin routes (X-API-Key): deploy-response (yfinance + DB write), personal/scan (DuckDuckGo/Apify/alerts), trending/scan with Apify identifiers"]
     Public --> Pipeline["Claim Pipeline (backend/services/claim_pipeline.py)"]
     Pipeline --> LLM["LLM Provider (backend/services/llm_client.py)"]
     Pipeline --> Search["Tavily Search (backend/services/search_client.py)"]
     Pipeline --> DB["Supabase / In-Memory Fallback (backend/db/database.py)"]
     Public --> Scout["Scout Agent (backend/agents/scout_agent.py)"]
     Scout --> YF["yfinance"]
-    Admin --> Personal["Personal Watch (backend/agents/personal_agent.py)"]
-    Personal --> DDGS["DuckDuckGo (ddgs)"]
-    Personal --> Apify["Apify"]
+    Admin --> YF
+    Admin --> DDGS["DuckDuckGo (ddgs)"]
+    Admin --> Apify["Apify"]
+    Admin --> DB
 ```
 
 ### Submit Claim Sequence
