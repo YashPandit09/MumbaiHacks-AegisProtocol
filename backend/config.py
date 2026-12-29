@@ -134,6 +134,8 @@ class Settings(BaseSettings):
     # ------------------------------------------------------------------
     LLM_MAX_CONCURRENCY: int = Field(default=2)
     LLM_MAX_WAIT_SECONDS: float = Field(default=30.0)
+    LLM_TPM_LIMIT: int = Field(default=0)
+    LLM_USER_MAX_WAIT_SECONDS: float = Field(default=8.0)
 
     # ------------------------------------------------------------------
     # Search / scraping (optional integrations)

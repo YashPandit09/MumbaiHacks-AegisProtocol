@@ -25,6 +25,7 @@ from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 import json
 import logging
+import math
 import random
 import re
 import time
@@ -169,6 +170,83 @@ class _LLMState:
         self._semaphores: dict[int, asyncio.Semaphore] = {}
         self.daily_budget_day: str = ""
         self.daily_budget_used: int = 0
+        self.tpm_windows: dict[str, list[tuple[float, int]]] = {}
+        self.tpm_reset_overrides: dict[str, tuple[float, int]] = {}
+
+    def _prune_tpm(self, model: str, now: float) -> list[tuple[float, int]]:
+        cutoff = now - 60.0
+        entries = [(ts, tok) for ts, tok in self.tpm_windows.get(model, []) if ts > cutoff]
+        self.tpm_windows[model] = entries
+        override = self.tpm_reset_overrides.get(model)
+        if override is not None and override[0] <= now:
+            self.tpm_reset_overrides.pop(model, None)
+        return entries
+
+    def record_tpm_usage(self, model: str, tokens: int, now: Optional[float] = None) -> None:
+        if not model or tokens <= 0:
+            return
+        cur = time.monotonic() if now is None else now
+        entries = self._prune_tpm(model, cur)
+        entries.append((cur, int(tokens)))
+        self.tpm_windows[model] = entries
+
+    def record_tpm_from_headers(
+        self,
+        model: str,
+        tpm_limit: int,
+        remaining_tokens: int,
+        reset_seconds: Optional[float] = None,
+        now: Optional[float] = None,
+    ) -> None:
+        if not model or tpm_limit <= 0:
+            return
+        cur = time.monotonic() if now is None else now
+        used = max(0, int(tpm_limit) - max(0, int(remaining_tokens)))
+        wait = float(reset_seconds) if reset_seconds is not None else 60.0
+        wait = max(0.1, min(wait, 60.0))
+        self.tpm_reset_overrides[model] = (cur + wait, used)
+
+    def tpm_used(self, model: str, now: Optional[float] = None) -> int:
+        cur = time.monotonic() if now is None else now
+        entries = self._prune_tpm(model, cur)
+        total = sum(tok for _, tok in entries)
+        override = self.tpm_reset_overrides.get(model)
+        if override is not None and override[0] > cur:
+            total = max(total, override[1])
+        return total
+
+    def tpm_wait_seconds(
+        self,
+        model: str,
+        projected_tokens: int,
+        tpm_limit: int,
+        now: Optional[float] = None,
+    ) -> float:
+        if tpm_limit <= 0 or projected_tokens <= 0:
+            return 0.0
+        cur = time.monotonic() if now is None else now
+        entries = self._prune_tpm(model, cur)
+        win_sum = sum(tok for _, tok in entries)
+        wait_needed = 0.0
+
+        override = self.tpm_reset_overrides.get(model)
+        if override is not None and override[0] > cur:
+            if override[1] + projected_tokens > tpm_limit:
+                wait_needed = max(wait_needed, override[0] - cur)
+
+        if win_sum == 0 and wait_needed == 0.0:
+            return 0.0
+        if win_sum + projected_tokens > tpm_limit and win_sum > 0:
+            # If the single call itself exceeds the entire window limit, don't deadlock.
+            if projected_tokens > tpm_limit:
+                return wait_needed
+            freed = 0
+            for ts, tok in sorted(entries, key=lambda x: x[0]):
+                freed += tok
+                if (win_sum - freed) + projected_tokens <= tpm_limit:
+                    wait_needed = max(wait_needed, max(0.0, (ts + 60.0) - cur))
+                    break
+        return wait_needed
 
     def _roll_budget_day(self) -> str:
         today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -239,6 +317,8 @@ class _LLMState:
         self._semaphores.clear()
         self.daily_budget_day = ""
         self.daily_budget_used = 0
+        self.tpm_windows.clear()
+        self.tpm_reset_overrides.clear()
 
 
 # Single shared state instance.
@@ -265,6 +345,10 @@ class LLMMetrics:
     def __init__(self) -> None:
         self.calls: int = 0
         self.tokens: int = 0
+        self.estimated_prompt_tokens: int = 0
+        self.estimated_completion_tokens: int = 0
+        self.actual_prompt_tokens: int = 0
+        self.actual_completion_tokens: int = 0
         self.rate_limited_count: int = 0
         self.fallback_count: int = 0
         self.schema_downgrade_count: int = 0
@@ -275,6 +359,10 @@ class LLMMetrics:
         """Reset all counters and rate-limit snapshots."""
         self.calls = 0
         self.tokens = 0
+        self.estimated_prompt_tokens = 0
+        self.estimated_completion_tokens = 0
+        self.actual_prompt_tokens = 0
+        self.actual_completion_tokens = 0
         self.rate_limited_count = 0
         self.fallback_count = 0
         self.schema_downgrade_count = 0
@@ -299,11 +387,42 @@ class LLMMetrics:
         return {
             "calls": self.calls,
             "tokens": self.tokens,
+            "estimated_prompt_tokens": self.estimated_prompt_tokens,
+            "estimated_completion_tokens": self.estimated_completion_tokens,
+            "actual_prompt_tokens": self.actual_prompt_tokens,
+            "actual_completion_tokens": self.actual_completion_tokens,
             "rate_limited_count": self.rate_limited_count,
             "fallback_count": self.fallback_count,
             "schema_downgrade_count": self.schema_downgrade_count,
             "cache_hits": self.cache_hits,
         }
+
+
+def estimate_prompt_tokens(messages: List[Dict[str, str]]) -> int:
+    """Estimate prompt tokens using ceil(prompt_chars / 3.5)."""
+    total_chars = sum(len(str(m.get("content", ""))) for m in messages)
+    return math.ceil(total_chars / 3.5) if total_chars > 0 else 0
+
+
+def estimate_call_tokens(
+    messages: List[Dict[str, str]],
+    max_completion_tokens: int,
+) -> int:
+    """Estimate total tokens for pacing: ceil(prompt_chars / 3.5) + max_completion_tokens."""
+    return estimate_prompt_tokens(messages) + max(0, int(max_completion_tokens))
+
+
+def record_token_estimate(
+    est_prompt: int,
+    est_completion: int,
+    act_prompt: int,
+    act_completion: int,
+) -> None:
+    """Record estimated vs actual prompt/completion token counts."""
+    _metrics.estimated_prompt_tokens += max(0, int(est_prompt))
+    _metrics.estimated_completion_tokens += max(0, int(est_completion))
+    _metrics.actual_prompt_tokens += max(0, int(act_prompt))
+    _metrics.actual_completion_tokens += max(0, int(act_completion))
 
 
 # Single shared metrics instance.
@@ -794,6 +913,8 @@ async def _call_once_with_retries(
                     "completion_tokens": int(getattr(usage_obj, "completion_tokens", 0) or 0),
                     "total_tokens": int(getattr(usage_obj, "total_tokens", 0) or 0),
                 }
+                est_total = estimate_call_tokens(messages, kwargs["max_completion_tokens"])
+                _state.record_tpm_usage(model, usage["total_tokens"] or est_total)
                 return content, attempts, usage, active_format
 
             except (AuthenticationError, PermissionDeniedError) as exc:
@@ -855,7 +976,16 @@ async def _call_once_with_retries(
                         retry_after=retry_after,
                         is_daily_quota=True,
                     ) from exc
-                # Respect max wait before checking attempts
+                # Track TPM pacing on real 429 headers
+                if "remaining_tokens" in header_info and settings.LLM_TPM_LIMIT > 0:
+                    _state.record_tpm_from_headers(
+                        model,
+                        settings.LLM_TPM_LIMIT,
+                        header_info["remaining_tokens"],
+                        header_info.get("reset_tokens_seconds")
+                        or header_info.get("retry_after")
+                        or 60.0,
+                    )
                 max_wait = get_settings().LLM_MAX_WAIT_SECONDS
                 delay = (
                     retry_after
@@ -946,6 +1076,15 @@ async def _call_once_with_retries(
                     header_info = _record_headers_from_obj(model, exc)
                     retry_after = header_info.get("retry_after")
                     _set_cooldown(retry_after, model=model)
+                    if "remaining_tokens" in header_info and settings.LLM_TPM_LIMIT > 0:
+                        _state.record_tpm_from_headers(
+                            model,
+                            settings.LLM_TPM_LIMIT,
+                            header_info["remaining_tokens"],
+                            header_info.get("reset_tokens_seconds")
+                            or header_info.get("retry_after")
+                            or 60.0,
+                        )
                     raise LLMRateLimited(
                         f"LLM rate limited: {exc}",
                         retry_after=retry_after,
@@ -987,8 +1126,80 @@ async def _run_with_fallback(
     start = time.monotonic()
     total_attempts = 0
     has_fallback = bool(fallback_model and fallback_model != primary_model)
+    est_prompt_tok = estimate_prompt_tokens(messages)
+    est_primary_comp = max(max_tokens, 2048) if is_reasoning_model(primary_model) else max_tokens
+    est_primary_total = est_prompt_tok + est_primary_comp
+    skip_primary_for_tpm = False
+    tpm_switch_reason: Optional[LLMRateLimited] = None
+    no_fallback_rate_limit = False
 
     try:
+        # TPM-aware pacing before primary call
+        if settings.LLM_TPM_LIMIT > 0:
+            p_wait = _state.tpm_wait_seconds(
+                primary_model, est_primary_total, settings.LLM_TPM_LIMIT
+            )
+            if p_wait > 0:
+                if allow_wait:
+                    if p_wait > settings.LLM_MAX_WAIT_SECONDS:
+                        raise LLMRateLimited(
+                            f"LLM TPM wait {p_wait:.1f}s exceeds max wait {settings.LLM_MAX_WAIT_SECONDS}s",
+                            retry_after=p_wait,
+                        )
+                    logger.info(
+                        "TPM pacing (background) model=%s wait=%.2fs est_tokens=%d",
+                        primary_model,
+                        p_wait,
+                        est_primary_total,
+                    )
+                    await asyncio.sleep(p_wait)
+                elif p_wait <= settings.LLM_USER_MAX_WAIT_SECONDS:
+                    logger.info(
+                        "TPM pacing (user) model=%s wait=%.2fs est_tokens=%d",
+                        primary_model,
+                        p_wait,
+                        est_primary_total,
+                    )
+                    await asyncio.sleep(p_wait)
+                else:
+                    if has_fallback:
+                        fb_comp = (
+                            max(max_tokens, 2048)
+                            if is_reasoning_model(fallback_model)
+                            else max_tokens
+                        )
+                        fb_wait = _state.tpm_wait_seconds(
+                            fallback_model, est_prompt_tok + fb_comp, settings.LLM_TPM_LIMIT
+                        )
+                        fb_cd = _get_cooldown_remaining(fallback_model)
+                        if fb_cd == 0.0 and fb_wait <= settings.LLM_USER_MAX_WAIT_SECONDS:
+                            if fb_wait > 0:
+                                await asyncio.sleep(fb_wait)
+                            skip_primary_for_tpm = True
+                            tpm_switch_reason = LLMRateLimited(
+                                f"Primary TPM wait {p_wait:.1f}s exceeds user limit "
+                                f"{settings.LLM_USER_MAX_WAIT_SECONDS}s; routing to fallback",
+                                retry_after=p_wait,
+                            )
+                        else:
+                            shortest = min(p_wait, max(fb_wait, fb_cd))
+                            no_fallback_rate_limit = True
+                            raise LLMRateLimited(
+                                f"Both models TPM-saturated ({primary_model}, {fallback_model}); "
+                                f"retry after {shortest:.1f}s",
+                                retry_after=shortest,
+                            )
+                    else:
+                        no_fallback_rate_limit = True
+                        raise LLMRateLimited(
+                            f"LLM TPM wait {p_wait:.1f}s exceeds user limit "
+                            f"{settings.LLM_USER_MAX_WAIT_SECONDS}s",
+                            retry_after=p_wait,
+                        )
+
+        if skip_primary_for_tpm and tpm_switch_reason is not None:
+            raise tpm_switch_reason
+
         # If primary is cooling down beyond max_wait (or any cooldown when fallback is ready),
         # jump straight to fallback instead of sleeping or failing early.
         primary_cd = _get_cooldown_remaining(primary_model)
@@ -1000,6 +1211,7 @@ async def _run_with_fallback(
                 and min(primary_cd, fb_cd) > settings.LLM_MAX_WAIT_SECONDS
             ):
                 shortest = min(primary_cd, fb_cd)
+                no_fallback_rate_limit = True
                 raise LLMRateLimited(
                     f"Both LLM models cooling down (shortest={shortest:.1f}s > max_wait={settings.LLM_MAX_WAIT_SECONDS}s)",
                     retry_after=shortest,
@@ -1026,14 +1238,20 @@ async def _run_with_fallback(
         latency_ms = int((time.monotonic() - start) * 1000)
         # Record metrics & metadata
         record_llm_call(usage["total_tokens"])
+        record_token_estimate(
+            est_prompt_tok, est_primary_comp, usage["prompt_tokens"], usage["completion_tokens"]
+        )
         _last_call_meta.set({"model_used": primary_model, "fallback_used": False})
         logger.info(
             "LLM call completed model=%s latency_ms=%d attempts=%d "
-            "prompt_tokens=%d completion_tokens=%d total_tokens=%d",
+            "est_prompt_tokens=%d actual_prompt_tokens=%d "
+            "est_completion_tokens=%d actual_completion_tokens=%d total_tokens=%d",
             primary_model,
             latency_ms,
             total_attempts,
+            est_prompt_tok,
             usage["prompt_tokens"],
+            est_primary_comp,
             usage["completion_tokens"],
             usage["total_tokens"],
         )
@@ -1090,6 +1308,9 @@ async def _run_with_fallback(
                 # Repair failed; fall through to fallback below
                 pass
 
+        if no_fallback_rate_limit:
+            raise primary_err
+
         if not has_fallback:
             raise primary_err
 
@@ -1142,19 +1363,26 @@ async def _run_with_fallback(
                     retry_after=shortest,
                 ) from fb_err
             raise
+        fb_est_comp = max(max_tokens, 2048) if is_reasoning_model(fallback_model) else max_tokens
         total_attempts += fb_attempts
         # Record fallback & metadata
         record_llm_fallback()
         record_llm_call(usage["total_tokens"])
+        record_token_estimate(
+            est_prompt_tok, fb_est_comp, usage["prompt_tokens"], usage["completion_tokens"]
+        )
         _last_call_meta.set({"model_used": fallback_model, "fallback_used": True})
         latency_ms = int((time.monotonic() - start) * 1000)
         logger.info(
             "LLM fallback completed model=%s latency_ms=%d attempts=%d "
-            "prompt_tokens=%d completion_tokens=%d total_tokens=%d",
+            "est_prompt_tokens=%d actual_prompt_tokens=%d "
+            "est_completion_tokens=%d actual_completion_tokens=%d total_tokens=%d",
             fallback_model,
             latency_ms,
             total_attempts,
+            est_prompt_tok,
             usage["prompt_tokens"],
+            fb_est_comp,
             usage["completion_tokens"],
             usage["total_tokens"],
         )
