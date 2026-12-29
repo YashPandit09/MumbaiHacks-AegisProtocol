@@ -1274,6 +1274,7 @@ async def test_a7_low_relevance_drop(monkeypatch, fake_llm_factory, fake_search_
                                 "summary": "Directly relevant.",
                                 "relevance": "high",
                                 "bearing": "supports",
+                                "quote": "Directly addresses the claim",
                             },
                             {
                                 "source_id": 2,
@@ -1885,10 +1886,16 @@ async def test_h1_cap_explanation_matches_reason(
     fake_search = fake_search_factory(
         default_results=[
             SearchResult(
-                title="PF", url="https://politifact.com/1", snippet="False", domain="politifact.com"
+                title="PF",
+                url="https://politifact.com/1",
+                snippet="This claim is completely false according to official records.",
+                domain="politifact.com",
             ),
             SearchResult(
-                title="PS", url="https://popsci.com/1", snippet="False", domain="popsci.com"
+                title="UB",
+                url="https://unvetted-example.org/1",
+                snippet="Independent note says this claim is completely false.",
+                domain="unvetted-example.org",
             ),
         ],
         name="tavily",
@@ -1911,6 +1918,7 @@ async def test_h1_cap_explanation_matches_reason(
                             "summary": "False.",
                             "relevance": "high",
                             "bearing": "contradicts",
+                            "quote": "This claim is completely false according to official records",
                         },
                         {
                             "source_id": 2,
@@ -1918,6 +1926,7 @@ async def test_h1_cap_explanation_matches_reason(
                             "summary": "False.",
                             "relevance": "high",
                             "bearing": "contradicts",
+                            "quote": "this claim is completely false",
                         },
                     ],
                 }

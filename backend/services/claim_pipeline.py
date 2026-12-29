@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
+import unicodedata
 from datetime import datetime, timezone, timedelta
 from typing import Any, Dict, List, Literal, Optional
 
@@ -106,6 +108,7 @@ class EvidenceCitation(BaseModel):
     summary: str
     relevance: Literal["high", "medium", "low"] = "medium"
     bearing: Literal["supports", "contradicts", "context"] = "context"
+    quote: str = ""
 
 
 class JudgeVerdictSchema(BaseModel):
@@ -158,7 +161,9 @@ def _build_judge_system_prompt(variant: str = "baseline") -> str:
         "assertion as stated in the claim.\n"
         "- A source about a related but different assertion (e.g. a broader topic, a "
         "separate hoax, or incidental background photos/mentions) MUST be rated "
-        "relevance 'medium' or 'low' with bearing 'context'.\n\n"
+        "relevance 'medium' or 'low' with bearing 'context'.\n"
+        "- For each citation, set quote to an exact excerpt (4 to 25 words) copied from "
+        "that source's title or snippet; empty string '' is allowed only when bearing is 'context'.\n\n"
         "FEW-SHOT EXAMPLES (marked as examples, not data):\n"
         'EXAMPLE 1: Claim: "The label says take 5 grams of the medicine." Sources: '
         'the pharmacy label instructs "take 5 milligrams per dose." -> verdict: '
@@ -224,6 +229,8 @@ def _build_judge_prompt(
         "- Set bearing to 'supports' only if the source directly supports the claim "
         "as stated, 'contradicts' if it directly refutes or contradicts the claim "
         "as stated, or 'context' for tangential/background/related-but-different sources.\n"
+        "- Set quote to a verbatim excerpt (4 to 25 words) copied from THAT source_id's "
+        "title or snippet. Use '' only when bearing is 'context'.\n"
         "- Summaries must be paraphrases tied to the claim; no verbatim quotes over 15 words.\n"
     )
 
@@ -280,15 +287,38 @@ def _normalize_queries(queries: List[str], claim_text: str) -> List[str]:
     return cleaned[:3]
 
 
+def _normalize_for_quote(text: str) -> str:
+    """Normalize text for quote verification: NFKC, lowercase, strip punctuation, collapse spaces."""
+    norm = unicodedata.normalize("NFKC", text or "").lower()
+    norm = re.sub(r"[^\w\s]", " ", norm, flags=re.UNICODE)
+    return " ".join(norm.split())
+
+
+def verify_quote_in_source(quote: str, source_title: str, source_snippet: str) -> bool:
+    """Verify that a cited quote (4-25 words) appears verbatim in that source's title or snippet."""
+    norm_quote = _normalize_for_quote(quote)
+    words = norm_quote.split()
+    if len(words) < 4 or len(words) > 25:
+        return False
+    needle = f" {norm_quote} "
+    norm_title = _normalize_for_quote(source_title)
+    norm_snippet = _normalize_for_quote(source_snippet)
+    if needle in f" {norm_title} " or needle in f" {norm_snippet} ":
+        return True
+    combined = f"{norm_title} {norm_snippet}".strip()
+    return needle in f" {combined} "
+
+
 def _count_agreeing_domains(
     domain_tiers: Dict[str, int],
     validated_evidence: List[Dict[str, Any]],
     verdict: str,
 ) -> tuple[int, bool]:
-    """Count distinct tier-1/tier-2 domains with high-relevance agreeing evidence.
+    """Count distinct tier-1/tier-2 domains with quote-verified high-relevance agreeing evidence.
 
     Returns (agreeing_tier12_count, has_agreeing_tier1).
-    Only evidence items with ``relevance == "high"`` count toward agreement.
+    Only evidence items with ``relevance == "high"`` and ``quote_verified`` not False
+    count toward agreement.
     """
     agreeing = 0
     has_tier1_agreeing = False
@@ -299,6 +329,8 @@ def _count_agreeing_domains(
             if canonical_domain(ev.get("domain", "")) != domain:
                 continue
             if ev.get("relevance") != "high":
+                continue
+            if ev.get("quote_verified") is False:
                 continue
             stance = ev.get("stance", "neutral")
             if (
@@ -542,18 +574,36 @@ async def verify_claim_grounded(claim_text: str) -> Dict[str, Any]:
         if cit.relevance == "low":
             logger.info("Dropping low-relevance evidence source_id=%s", cit.source_id)
             continue
-        # Derive stance from bearing: a source supports the claim only if it
-        # explicitly says so AND is relevant; otherwise neutral/context.
-        if cit.bearing == "supports" and cit.relevance in ("high", "medium") and cit.summary:
-            stance = "supporting"
-        elif cit.bearing == "contradicts" and cit.relevance in ("high", "medium") and cit.summary:
-            stance = "refuting"
-        else:
-            stance = "neutral"
+        # Validate source_id BEFORE quote check so another source's snippet can never match.
         src = source_map.get(cit.source_id)
         if src is None:
             logger.info("Dropping hallucinated evidence source_id=%s", cit.source_id)
             continue
+
+        bearing = cit.bearing
+        relevance = cit.relevance
+        if bearing in ("supports", "contradicts"):
+            quote_verified = verify_quote_in_source(cit.quote, src.title, src.snippet)
+            if not quote_verified:
+                logger.info(
+                    "Demoting citation source_id=%s: quote failed verification against source text",
+                    cit.source_id,
+                )
+                bearing = "context"
+                relevance = "medium"
+                stance = "neutral"
+            elif relevance in ("high", "medium") and cit.summary:
+                stance = "supporting" if bearing == "supports" else "refuting"
+            else:
+                stance = "neutral"
+        else:
+            quote_verified = bool((cit.quote or "").strip()) and verify_quote_in_source(
+                cit.quote, src.title, src.snippet
+            )
+            stance = "neutral"
+
+        # Do NOT persist `quote` (no DB schema change). `quote_verified` is computed
+        # here and kept on the in-memory pipeline evidence dict only.
         validated_evidence.append(
             {
                 "source_id": src.id,
@@ -562,8 +612,9 @@ async def verify_claim_grounded(claim_text: str) -> Dict[str, Any]:
                 "title": src.title,
                 "stance": stance,
                 "summary": cit.summary,
-                "relevance": cit.relevance,
-                "bearing": cit.bearing,
+                "relevance": relevance,
+                "bearing": bearing,
+                "quote_verified": quote_verified,
                 "tier": classify_tier(src.domain),
             }
         )
