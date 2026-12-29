@@ -248,12 +248,16 @@ async def main(argv: list[str] | None = None) -> int:
     done_ids = {r.get("id") for r in results}
     pending_claims = [c for c in claims if c.get("id") not in done_ids]
     needed_calls = len(pending_claims) * 2
-    print(f"Estimated LLM calls needed: ~{needed_calls} ({len(pending_claims)} pending claims)")
+    needed_tokens = needed_calls * 2500
+    print(
+        f"Estimated LLM budget needed: ~{needed_calls} calls / ~{needed_tokens} tokens "
+        f"({len(pending_claims)} pending claims)"
+    )
 
     if pending_claims and not args.skip_quota_check:
         from backend.services.llm_client import preflight_quota
 
-        q_ok, _rem, q_msg = await preflight_quota(needed_calls)
+        q_ok, _rem, q_msg = await preflight_quota(needed_calls, needed_tokens=needed_tokens)
         if not q_ok:
             print(f"ABORTED: {q_msg}")
             if resume_path and results:

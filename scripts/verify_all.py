@@ -1361,7 +1361,13 @@ def section_5_live_e2e(live: bool = False, args: Optional[argparse.Namespace] = 
     if not getattr(args, "skip_quota_check", False):
         from backend.services.llm_client import preflight_quota
 
-        q_ok, _q_rem, q_msg = asyncio.run(preflight_quota(SECTION_5_ESTIMATED_LLM_CALLS))
+        est_budget = SECTION_5_ESTIMATED_LLM_CALLS * 2500
+        q_ok, _q_rem, q_msg = asyncio.run(
+            preflight_quota(
+                SECTION_5_ESTIMATED_LLM_CALLS,
+                needed_tokens=est_budget,
+            )
+        )
         if not q_ok:
             record(sec, "5.1b Quota preflight", "FAIL", q_msg)
             print(f"ABORTED Section 5: {q_msg}")

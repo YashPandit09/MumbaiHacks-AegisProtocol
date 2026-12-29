@@ -334,6 +334,11 @@ def main(argv: Optional[list[str]] = None) -> int:
         default=1.0,
         help="Seconds to sleep between calls (default: 1.0)",
     )
+    parser.add_argument(
+        "--skip-quota-check",
+        action="store_true",
+        help="Bypass the LLM quota preflight check",
+    )
     args = parser.parse_args(argv)
 
     settings = get_settings()
@@ -346,6 +351,14 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     selected = [pair for pair in SCHEMAS if args.schema is None or pair[0] == args.schema]
     max_calls = max(1, args.max_calls)
+    if selected and not args.skip_quota_check:
+        q_ok, _rem, q_msg = asyncio.run(
+            llm_client.preflight_quota(len(selected), needed_tokens=len(selected) * 1500)
+        )
+        print(f"Preflight: {q_msg}")
+        if not q_ok:
+            print(f"ABORTED: {q_msg}")
+            return 2
     rows, stopped_on_quota, total_calls = asyncio.run(
         run_probe_suite(
             schemas=selected,

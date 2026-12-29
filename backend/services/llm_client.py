@@ -522,40 +522,107 @@ def _is_daily_quota_error(exc: Exception) -> bool:
     return "requests per day" in msg or "rpd" in msg
 
 
+_DURATION_PART_RE = re.compile(r"(\d+(?:\.\d+)?)(ms|h|m|s)")
+
+
+def parse_duration_seconds(value: Any) -> Optional[float]:
+    """Parse numeric seconds or compound Go-style durations (e.g. '2m59.56s', '250ms', '1h2m3s')."""
+    if value is None:
+        return None
+    s = str(value).strip().lower()
+    if not s:
+        return None
+    try:
+        num = float(s)
+        return num if num >= 0 else None
+    except ValueError:
+        pass
+    pos = 0
+    total = 0.0
+    for m in _DURATION_PART_RE.finditer(s):
+        if m.start() != pos:
+            return None
+        amount = float(m.group(1))
+        unit = m.group(2)
+        if unit == "ms":
+            total += amount / 1000.0
+        elif unit == "s":
+            total += amount
+        elif unit == "m":
+            total += amount * 60.0
+        elif unit == "h":
+            total += amount * 3600.0
+        pos = m.end()
+    if pos == 0 or pos != len(s):
+        return None
+    return total
+
+
 def _extract_rate_limit_headers(headers: Any) -> Dict[str, Any]:
-    """Parse standard rate-limit headers from an httpx/SDK response headers mapping."""
+    """Parse standard rate-limit headers case-insensitively from an HTTP headers mapping."""
     if not headers:
         return {}
     lower_map = {str(k).lower(): v for k, v in headers.items()}
     out: Dict[str, Any] = {}
     for hdr, field_name in (
+        ("x-ratelimit-limit-requests", "limit_requests"),
+        ("x-ratelimit-limit-tokens", "limit_tokens"),
         ("x-ratelimit-remaining-requests", "remaining_requests"),
         ("x-ratelimit-remaining-tokens", "remaining_tokens"),
     ):
         val = lower_map.get(hdr)
         if val is not None:
             try:
-                out[field_name] = int(float(val))
+                out[field_name] = int(float(str(val).strip()))
             except (TypeError, ValueError):
                 pass
-    reset_req = lower_map.get("x-ratelimit-reset-requests")
-    if reset_req is not None:
-        out["reset_requests"] = str(reset_req)[:64]
+    for hdr, str_field, sec_field in (
+        ("x-ratelimit-reset-requests", "reset_requests", "reset_requests_seconds"),
+        ("x-ratelimit-reset-tokens", "reset_tokens", "reset_tokens_seconds"),
+    ):
+        raw_reset = lower_map.get(hdr)
+        if raw_reset is not None:
+            out[str_field] = str(raw_reset).strip()[:64]
+            parsed_sec = parse_duration_seconds(raw_reset)
+            if parsed_sec is not None:
+                out[sec_field] = parsed_sec
     retry_after = lower_map.get("retry-after")
     if retry_after is not None:
-        try:
-            out["retry_after"] = max(0.0, min(float(retry_after), 60.0))
-        except (TypeError, ValueError):
-            pass
+        parsed_ra = parse_duration_seconds(retry_after)
+        if parsed_ra is not None:
+            out["retry_after"] = max(0.0, min(parsed_ra, 3600.0))
     return out
 
 
+async def _create_completion_with_headers(
+    client: Any,
+    **kwargs: Any,
+) -> tuple[Any, Dict[str, Any]]:
+    """Call chat completions via with_raw_response.create to capture HTTP response headers.
+
+    Falls back to .create() only for lightweight test stubs that omit with_raw_response.
+    """
+    completions = client.chat.completions
+    raw_api = getattr(completions, "with_raw_response", None)
+    if raw_api is not None and callable(getattr(raw_api, "create", None)):
+        raw_resp = await raw_api.create(**kwargs)
+        headers = getattr(raw_resp, "headers", None) or {}
+        resp = raw_resp.parse() if callable(getattr(raw_resp, "parse", None)) else raw_resp
+        return resp, dict(headers)
+    resp = await completions.create(**kwargs)
+    headers = getattr(resp, "headers", None) or {}
+    return resp, dict(headers)
+
+
 def _record_headers_from_obj(model: str, obj: Any) -> Dict[str, Any]:
-    """Extract and record rate-limit headers from an SDK response or exception object."""
-    headers = getattr(obj, "headers", None)
-    if headers is None:
-        raw_resp = getattr(obj, "response", None) or getattr(obj, "_raw_response", None)
-        headers = getattr(raw_resp, "headers", None) if raw_resp is not None else None
+    """Extract and record rate-limit headers from an SDK response, headers dict, or exception."""
+    if isinstance(obj, dict):
+        headers = obj
+    else:
+        headers = getattr(obj, "headers", None)
+        if headers is None:
+            raw_resp = getattr(obj, "response", None) or getattr(obj, "_raw_response", None)
+            headers = getattr(raw_resp, "headers", None) if raw_resp is not None else None
     info = _extract_rate_limit_headers(headers)
     if info:
         _metrics.record_rate_limits(model, info)
@@ -711,8 +778,8 @@ async def _call_once_with_retries(
                 reasoning_effort=reasoning_effort,
             )
             try:
-                resp = await client.chat.completions.create(**kwargs)
-                _record_headers_from_obj(model, resp)
+                resp, raw_headers = await _create_completion_with_headers(client, **kwargs)
+                _record_headers_from_obj(model, raw_headers or resp)
                 choice = resp.choices[0] if resp.choices else None
                 raw_content = getattr(getattr(choice, "message", None), "content", None)
                 if not raw_content or not str(raw_content).strip():
@@ -1237,6 +1304,7 @@ async def generate_json(
 async def preflight_quota(
     needed_calls: int,
     *,
+    needed_tokens: Optional[int] = None,
     model: Optional[str] = None,
     client: Optional[AsyncOpenAI] = None,
 ) -> tuple[bool, Optional[int], str]:
@@ -1246,36 +1314,45 @@ async def preflight_quota(
     """
     settings = get_settings()
     target_model = model or settings.LLM_MODEL
+    est_tokens = needed_tokens if needed_tokens is not None else needed_calls * 2500
     own_client = client is None
     active_client = client or make_async_client()
     try:
-        resp = await active_client.chat.completions.create(
+        resp, raw_headers = await _create_completion_with_headers(
+            active_client,
             model=target_model,
             messages=[{"role": "user", "content": "Reply ok."}],
             max_completion_tokens=16,
         )
-        info = _record_headers_from_obj(target_model, resp)
-        remaining = info.get("remaining_requests")
-        if remaining is not None and remaining < needed_calls:
+        info = _record_headers_from_obj(target_model, raw_headers or resp)
+        rem_req = info.get("remaining_requests")
+        rem_tok = info.get("remaining_tokens")
+        if rem_req is None and rem_tok is None:
             return (
-                False,
-                remaining,
-                f"need ~{needed_calls} calls, provider reports {remaining} remaining",
+                True,
+                None,
+                f"need ~{needed_calls} calls / ~{est_tokens} tokens "
+                "(provider did not report remaining; continuing)",
             )
-        if remaining is None:
-            return True, None, f"need ~{needed_calls} calls (provider did not report remaining)"
-        return (
-            True,
-            remaining,
-            f"need ~{needed_calls} calls, provider reports {remaining} remaining",
+        r_str = str(rem_req) if rem_req is not None else "unknown"
+        k_str = str(rem_tok) if rem_tok is not None else "unknown"
+        msg = (
+            f"need ~{needed_calls} calls / ~{est_tokens} tokens, "
+            f"provider reports {r_str} requests / {k_str} tokens remaining"
         )
+        if rem_req is not None and rem_req < needed_calls:
+            return False, rem_req, msg
+        return True, rem_req, msg
     except RateLimitError as exc:
         info = _record_headers_from_obj(target_model, exc)
-        remaining = info.get("remaining_requests", 0)
+        rem_req = info.get("remaining_requests", 0)
+        rem_tok = info.get("remaining_tokens")
+        k_str = str(rem_tok) if rem_tok is not None else "unknown"
         return (
             False,
-            remaining,
-            f"need ~{needed_calls} calls, provider reports {remaining} remaining",
+            rem_req,
+            f"need ~{needed_calls} calls / ~{est_tokens} tokens, "
+            f"provider reports {rem_req} requests / {k_str} tokens remaining",
         )
     except Exception as exc:  # noqa: BLE001
         return True, None, f"preflight skipped after non-quota error: {type(exc).__name__}"

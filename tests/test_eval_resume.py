@@ -26,7 +26,7 @@ async def test_eval_quota_stop_then_resume_without_repeating(monkeypatch, tmp_pa
     s = Settings(_env_file=None, DEMO_MODE=False, LLM_API_KEY="gsk_fake_test_key_1234567890")
     monkeypatch.setattr(eval_claims, "get_settings", _fake_get_settings(s))
 
-    async def ok_preflight(needed: int):
+    async def ok_preflight(needed: int, needed_tokens=None):
         return True, 100, f"need ~{needed} calls, provider reports 100 remaining"
 
     monkeypatch.setattr(llm_client, "preflight_quota", ok_preflight)
@@ -92,7 +92,7 @@ async def test_eval_preflight_aborts_when_remaining_insufficient(monkeypatch, ca
     s = Settings(_env_file=None, DEMO_MODE=False, LLM_API_KEY="gsk_fake_test_key_1234567890")
     monkeypatch.setattr(eval_claims, "get_settings", _fake_get_settings(s))
 
-    async def low_preflight(needed: int):
+    async def low_preflight(needed: int, needed_tokens=None):
         return False, 5, f"need ~{needed} calls, provider reports 5 remaining"
 
     monkeypatch.setattr(llm_client, "preflight_quota", low_preflight)

@@ -30,7 +30,7 @@ def test_section5_survives_failed_rate_limited_and_none_confidence(monkeypatch, 
     monkeypatch.setattr(verify_all, "_section5_preconditions", lambda: (True, "ok"))
     monkeypatch.setattr(verify_all.time, "sleep", lambda _s: None)
 
-    async def fake_preflight(needed: int):
+    async def fake_preflight(needed: int, needed_tokens=None):
         assert needed == verify_all.SECTION_5_ESTIMATED_LLM_CALLS
         return True, 50, f"need ~{needed} calls, provider reports 50 remaining"
 
@@ -141,7 +141,7 @@ def test_section5_aborts_on_insufficient_quota(monkeypatch, capsys):
     verify_all.RESULTS.clear()
     monkeypatch.setattr(verify_all, "_section5_preconditions", lambda: (True, "ok"))
 
-    async def low_quota(needed: int):
+    async def low_quota(needed: int, needed_tokens=None):
         return False, 2, f"need ~{needed} calls, provider reports 2 remaining"
 
     monkeypatch.setattr(llm_client, "preflight_quota", low_quota)
