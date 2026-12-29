@@ -530,6 +530,10 @@ def test_h3_llm_metrics_reset_and_snapshot():
         "fallback_count": 0,
         "schema_downgrade_count": 0,
         "cache_hits": 0,
+        "estimated_prompt_tokens": 0,
+        "estimated_completion_tokens": 0,
+        "actual_prompt_tokens": 0,
+        "actual_completion_tokens": 0,
     }
 
     record_llm_call(100)
@@ -557,4 +561,8 @@ def test_h3_llm_metrics_reset_and_snapshot():
         "fallback_count": 0,
         "schema_downgrade_count": 0,
         "cache_hits": 0,
+        "estimated_prompt_tokens": 0,
+        "estimated_completion_tokens": 0,
+        "actual_prompt_tokens": 0,
+        "actual_completion_tokens": 0,
     }
